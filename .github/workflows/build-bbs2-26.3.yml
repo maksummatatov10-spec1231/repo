@@ -1,0 +1,70 @@
+name: Build BBS 2 (MC 26.3)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/21bee320-repo
+    paths:
+      - '.github/workflows/build-bbs2-26.3.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-bbs2-26.3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout BBS 2 source (branch 26.3)
+        uses: actions/checkout@v7
+        with:
+          repository: mchorse/bbs2
+          ref: 26.3
+          path: bbs2
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+          cache-dependency-path: |
+            bbs2/gradle.properties
+            bbs2/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Show environment
+        working-directory: bbs2
+        run: |
+          java -version
+          git log -1 --oneline
+          cat gradle.properties
+
+      - name: Build with Gradle
+        working-directory: bbs2
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx4G -XX:MaxMetaspaceSize=1G" build
+
+      - name: Collect jar
+        run: |
+          ls -la bbs2/build/libs
+          mkdir -p dist
+          cp bbs2/build/libs/bbs-2.6-26.3.jar dist/
+          sha256sum dist/bbs-2.6-26.3.jar | tee dist/bbs-2.6-26.3.jar.sha256
+          ls -la dist
+
+      - name: Upload jar artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bbs-2.6-26.3
+          path: |
+            dist/bbs-2.6-26.3.jar
+            dist/bbs-2.6-26.3.jar.sha256
+          if-no-files-found: error
