@@ -9,7 +9,7 @@ on:
       - '.github/workflows/build-bbs2-26.3.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-bbs2-26.3-${{ github.ref }}
@@ -57,7 +57,7 @@ jobs:
           ls -la bbs2/build/libs
           mkdir -p dist
           cp bbs2/build/libs/bbs-2.6-26.3.jar dist/
-          sha256sum dist/bbs-2.6-26.3.jar | tee dist/bbs-2.6-26.3.jar.sha256
+          (cd dist && sha256sum bbs-2.6-26.3.jar > bbs-2.6-26.3.jar.sha256 && cat bbs-2.6-26.3.jar.sha256)
           ls -la dist
 
       - name: Upload jar artifact
@@ -68,3 +68,24 @@ jobs:
             dist/bbs-2.6-26.3.jar
             dist/bbs-2.6-26.3.jar.sha256
           if-no-files-found: error
+
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          path: self
+          fetch-depth: 1
+
+      - name: Commit jar to branch
+        working-directory: self
+        run: |
+          mkdir -p dist
+          cp ../dist/bbs-2.6-26.3.jar ../dist/bbs-2.6-26.3.jar.sha256 dist/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Add BBS 2 2.6 jar for Minecraft 26.3 (run ${GITHUB_RUN_NUMBER})"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
