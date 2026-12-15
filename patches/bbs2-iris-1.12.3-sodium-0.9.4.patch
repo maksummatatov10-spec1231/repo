@@ -1,0 +1,188 @@
+diff --git a/gradle.properties b/gradle.properties
+index d6b66f5..a65631f 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -15,6 +15,6 @@ archives_base_name=bbs
+ 
+ # Dependencies
+ fabric_version=0.161.0+26.3
+-sodium_version=mc26.3-0.9.2-fabric
+-iris_version=1.11.7+26.3-fabric
++sodium_version=mc26.3-0.9.4-fabric
++iris_version=1.12.3+26.3-fabric
+ jna_version=5.14.0
+diff --git a/src/client/java/mchorse/bbs_mod/forms/renderers/utils/RecolorVertexSodiumConsumer.java b/src/client/java/mchorse/bbs_mod/forms/renderers/utils/RecolorVertexSodiumConsumer.java
+index 842ea63..a80e60b 100644
+--- a/src/client/java/mchorse/bbs_mod/forms/renderers/utils/RecolorVertexSodiumConsumer.java
++++ b/src/client/java/mchorse/bbs_mod/forms/renderers/utils/RecolorVertexSodiumConsumer.java
+@@ -18,17 +18,17 @@ public class RecolorVertexSodiumConsumer extends RecolorVertexConsumer implement
+     {
+         super(consumer, color);
+ 
+-        this.writer = VertexBufferWriter.tryOf(consumer);
++        this.writer = VertexBufferWriter.sodium$tryOf(consumer);
+     }
+ 
+     @Override
+-    public boolean canUseIntrinsics()
++    public boolean sodium$canUseIntrinsics()
+     {
+         return this.writer != null;
+     }
+ 
+     @Override
+-    public void push(MemoryStack memoryStack, long source, int count, VertexFormat format)
++    public void sodium$push(MemoryStack memoryStack, long source, int count, VertexFormat format)
+     {
+         if (this.writer == null)
+         {
+@@ -42,7 +42,7 @@ public class RecolorVertexSodiumConsumer extends RecolorVertexConsumer implement
+ 
+         if (!format.contains("Color"))
+         {
+-            VertexBufferWriter.copyInto(this.writer, memoryStack, source, count, format);
++            VertexBufferWriter.sodium$copyInto(this.writer, memoryStack, source, count, format);
+ 
+             return;
+         }
+@@ -73,7 +73,7 @@ public class RecolorVertexSodiumConsumer extends RecolorVertexConsumer implement
+                 this.multiplyChannel(address + 3, this.color.a);
+             }
+ 
+-            this.writer.push(temporary, copy, count, format);
++            this.writer.sodium$push(temporary, copy, count, format);
+         }
+     }
+ 
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/shader/IrisMeshRenderer.java b/src/client/java/mchorse/bbs_mod/graphics/shader/IrisMeshRenderer.java
+index 2df5c34..17fd6c6 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/shader/IrisMeshRenderer.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/shader/IrisMeshRenderer.java
+@@ -472,11 +472,15 @@ public final class IrisMeshRenderer
+         {
+             super(Identifier.fromNamespaceAndPath("bbs", "pipeline/iris_mesh/" + index), RenderPipelines.ENTITY_TRANSLUCENT_CULL.getShaders(), RenderPipelines.ENTITY_TRANSLUCENT_CULL.getShaderDefines(), RenderPipelines.ENTITY_TRANSLUCENT_CULL.getBindGroupLayouts(), new ColorTargetState[] {new ColorTargetState(key.state().blend(), key.state().colorFormat(), key.state().colorMask())}, key.state().depth().orElse(null), RenderPipelines.ENTITY_TRANSLUCENT_CULL.getPolygonMode(), key.state().cull(), key.instanceFormat() == null ? new VertexFormat[] {key.format()} : new VertexFormat[] {key.format(), key.instanceFormat()}, key.state().topology(), 0, RenderPipelines.ENTITY_TRANSLUCENT_CULL.getSortKey());
+ 
+-            IrisPipelines.copyPipeline(RenderPipelines.ENTITY_TRANSLUCENT_CULL, this);
+-
+             if (key.unlit())
+             {
++                /* assignPipeline refuses pipelines that copyPipeline has already mapped */
+                 IrisPipelines.assignPipeline(this, ShaderKey.ENTITIES_EYES_TRANS);
++                IrisPipelines.assignPipelineShadow(this, ShaderKey.SHADOW_ENTITIES_CUTOUT);
++            }
++            else
++            {
++                IrisPipelines.copyPipeline(RenderPipelines.ENTITY_TRANSLUCENT_CULL, this);
+             }
+         }
+     }
+diff --git a/src/client/java/mchorse/bbs_mod/mixin/client/iris/JcppProcessorMixin.java b/src/client/java/mchorse/bbs_mod/mixin/client/iris/JcppProcessorMixin.java
+index 40e8c14..01ee0f4 100644
+--- a/src/client/java/mchorse/bbs_mod/mixin/client/iris/JcppProcessorMixin.java
++++ b/src/client/java/mchorse/bbs_mod/mixin/client/iris/JcppProcessorMixin.java
+@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
+ @Mixin(JcppProcessor.class)
+ public class JcppProcessorMixin
+ {
+-    @ModifyVariable(method = "glslPreprocessSource", at = @At("HEAD"), ordinal = 0, remap = false)
++    @ModifyVariable(method = "glslPreprocessSource(Ljava/lang/String;Ljava/lang/Iterable;Lnet/irisshaders/iris/shaderpack/option/RealtimeSettings;)Ljava/lang/String;", at = @At("HEAD"), ordinal = 0, remap = false)
+     private static String returnClean(String source)
+     {
+         return ShaderCurves.processSource(source);
+diff --git a/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java b/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java
+index 39257f4..9a090fb 100644
+--- a/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java
++++ b/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java
+@@ -39,13 +39,14 @@ public class ShadowRendererMixin
+         }
+     }
+ 
+-    @WrapOperation(method = "renderShadows", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;", ordinal = 1))
++    /* Iris 1.12.3 moved the shadow passes out of renderShadows into renderShadowPass */
++    @WrapOperation(method = "renderShadowPass", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;", ordinal = 1), require = 0, expect = 0)
+     private RenderPass bbs$pass(CommandEncoder encoder, Supplier<String> label, GpuTextureView color, Optional<Vector4fc> clearColor, GpuTextureView depth, OptionalDouble clearDepth, Operation<RenderPass> original)
+     {
+         return IrisUtils.wrapWorldPass(original.call(encoder, label, color, clearColor, depth, clearDepth), () -> original.call(encoder, label, color, Optional.empty(), depth, OptionalDouble.empty()));
+     }
+ 
+-    @WrapOperation(method = "renderShadows", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;)V"))
++    @WrapOperation(method = "renderShadowPass", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;)V"), require = 0, expect = 0)
+     private void bbs$forms(RenderPass pass, FeatureRenderDispatcher.PreparedFrame frame, Operation<Void> original)
+     {
+         original.call(pass, frame);
+diff --git a/src/client/java/mchorse/bbs_mod/utils/iris/IrisUtils.java b/src/client/java/mchorse/bbs_mod/utils/iris/IrisUtils.java
+index 1975ec3..9338f63 100644
+--- a/src/client/java/mchorse/bbs_mod/utils/iris/IrisUtils.java
++++ b/src/client/java/mchorse/bbs_mod/utils/iris/IrisUtils.java
+@@ -497,7 +497,7 @@ public class IrisUtils
+                     index = texture.getParent().textures.indexOf(texture);
+                 }
+ 
+-                TextureTracker.INSTANCE.trackTexture(texture.id, new IrisTextureWrapper(key, index));
++                TextureTracker.INSTANCE.trackTexture(texture.getTexture(), new IrisTextureWrapper(key, index));
+             }
+ 
+             trackedTextures.put(texture, texture.getTexture());
+diff --git a/src/client/java/mchorse/bbs_mod/utils/iris/IrisWorldRenderPass.java b/src/client/java/mchorse/bbs_mod/utils/iris/IrisWorldRenderPass.java
+index cf4fc4d..8a3255f 100644
+--- a/src/client/java/mchorse/bbs_mod/utils/iris/IrisWorldRenderPass.java
++++ b/src/client/java/mchorse/bbs_mod/utils/iris/IrisWorldRenderPass.java
+@@ -15,14 +15,14 @@ public final class IrisWorldRenderPass extends BBSResumableRenderPass
+     {
+         super(delegate, reopen);
+ 
+-        this.customPass = ((RenderPassInterface) delegate).iris$getCustomPass();
++        this.customPass = getCustomPass(delegate);
+     }
+ 
+     @Override
+     public void iris$setCustomPass(CustomPass pass)
+     {
+         this.customPass = pass;
+-        ((RenderPassInterface) this.delegate).iris$setCustomPass(pass);
++        setCustomPass(this.delegate, pass);
+     }
+ 
+     @Override
+@@ -34,7 +34,40 @@ public final class IrisWorldRenderPass extends BBSResumableRenderPass
+     @Override
+     protected void restore()
+     {
+-        ((RenderPassInterface) this.delegate).iris$setCustomPass(this.customPass);
++        setCustomPass(this.delegate, this.customPass);
+         super.restore();
+     }
++
++    /*
++     * Iris 1.12.3 no longer implements custom passes for GL render passes, and its
++     * RenderPassInterface defaults throw UnsupportedOperationException, so the custom
++     * pass is kept here and only forwarded on a best-effort basis.
++     */
++    private static CustomPass getCustomPass(RenderPass pass)
++    {
++        if (pass instanceof RenderPassInterface custom)
++        {
++            try
++            {
++                return custom.iris$getCustomPass();
++            }
++            catch (UnsupportedOperationException | ClassCastException e)
++            {}
++        }
++
++        return null;
++    }
++
++    private static void setCustomPass(RenderPass pass, CustomPass customPass)
++    {
++        if (pass instanceof RenderPassInterface custom)
++        {
++            try
++            {
++                custom.iris$setCustomPass(customPass);
++            }
++            catch (UnsupportedOperationException | ClassCastException e)
++            {}
++        }
++    }
+ }

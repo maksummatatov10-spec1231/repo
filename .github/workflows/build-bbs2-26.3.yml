@@ -7,6 +7,7 @@ on:
       - arena/21bee320-repo
     paths:
       - '.github/workflows/build-bbs2-26.3.yml'
+      - 'patches/**'
 
 permissions:
   contents: write
@@ -28,6 +29,15 @@ jobs:
           path: bbs2
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          path: self
+          fetch-depth: 1
+
+      - name: Apply Iris 1.12.3 / Sodium 0.9.4 compatibility patch
+        run: git -C bbs2 apply --verbose "$GITHUB_WORKSPACE/self/patches/bbs2-iris-1.12.3-sodium-0.9.4.patch"
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
@@ -68,12 +78,6 @@ jobs:
             dist/bbs-2.6-26.3.jar
             dist/bbs-2.6-26.3.jar.sha256
           if-no-files-found: error
-
-      - name: Checkout this repository
-        uses: actions/checkout@v7
-        with:
-          path: self
-          fetch-depth: 1
 
       - name: Commit jar to branch
         working-directory: self
