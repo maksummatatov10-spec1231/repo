@@ -90,23 +90,27 @@ index 40e8c14..01ee0f4 100644
      {
          return ShaderCurves.processSource(source);
 diff --git a/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java b/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java
-index 39257f4..9a090fb 100644
+index 39257f4..076fb15 100644
 --- a/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java
 +++ b/src/client/java/mchorse/bbs_mod/mixin/client/iris/ShadowRendererMixin.java
-@@ -39,13 +39,14 @@ public class ShadowRendererMixin
+@@ -39,13 +39,18 @@ public class ShadowRendererMixin
          }
      }
  
 -    @WrapOperation(method = "renderShadows", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;", ordinal = 1))
-+    /* Iris 1.12.3 moved the shadow passes out of renderShadows into renderShadowPass */
-+    @WrapOperation(method = "renderShadowPass", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;", ordinal = 1), require = 0, expect = 0)
++    /*
++     * Iris 1.12.3 moved the shadow passes out of renderShadows into renderShadowPass,
++     * so target both methods and let Mixin pick whichever one exists (require = 0 keeps
++     * the mixin non-fatal if a future Iris build renames them again).
++     */
++    @WrapOperation(method = {"renderShadows", "renderShadowPass"}, at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;", ordinal = 1), require = 0, expect = 0)
      private RenderPass bbs$pass(CommandEncoder encoder, Supplier<String> label, GpuTextureView color, Optional<Vector4fc> clearColor, GpuTextureView depth, OptionalDouble clearDepth, Operation<RenderPass> original)
      {
          return IrisUtils.wrapWorldPass(original.call(encoder, label, color, clearColor, depth, clearDepth), () -> original.call(encoder, label, color, Optional.empty(), depth, OptionalDouble.empty()));
      }
  
 -    @WrapOperation(method = "renderShadows", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;)V"))
-+    @WrapOperation(method = "renderShadowPass", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;)V"), require = 0, expect = 0)
++    @WrapOperation(method = {"renderShadows", "renderShadowPass"}, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;)V"), require = 0, expect = 0)
      private void bbs$forms(RenderPass pass, FeatureRenderDispatcher.PreparedFrame frame, Operation<Void> original)
      {
          original.call(pass, frame);
