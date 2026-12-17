@@ -36,7 +36,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb xdotool imagemagick mesa-utils \
-            libgl1-mesa-dri libglx-mesa0 pulseaudio
+            libgl1-mesa-dri libglx-mesa0 pulseaudio \
+            mesa-vulkan-drivers vulkan-tools
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6

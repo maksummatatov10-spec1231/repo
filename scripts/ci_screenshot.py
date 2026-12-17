@@ -286,6 +286,14 @@ def main() -> int:
             (out / "glx.txt").write_text(g.stdout + g.stderr)
             log("glxinfo written")
 
+        vulkaninfo = shutil.which("vulkaninfo")
+        if vulkaninfo:
+            v = subprocess.run(
+                [vulkaninfo, "--summary"], env=env, capture_output=True, text=True
+            )
+            (out / "vulkaninfo.txt").write_text(v.stdout + v.stderr)
+            log("vulkaninfo written")
+
         if shutil.which("pulseaudio"):
             subprocess.Popen(
                 [
@@ -303,6 +311,14 @@ def main() -> int:
         logs_dir = md / "logs"
         if logs_dir.exists():
             shutil.rmtree(logs_dir)
+
+        # MC 26.3 defaults to exclusive fullscreen on Linux, which breaks window
+        # creation under Xvfb; seed a windowed config with a small render distance
+        # so terrain loads fast on llvmpipe/lavapipe.
+        options_txt = md / "options.txt"
+        if not options_txt.exists():
+            options_txt.write_text("fullscreen:false\nrenderDistance:4\n")
+            log(f"seeded {options_txt}")
 
         options = {
             "username": "BBSPlayer",
