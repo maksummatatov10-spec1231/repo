@@ -1,0 +1,2132 @@
+diff --git a/src/client/java/mchorse/bbs_mod/BBSModClient.java b/src/client/java/mchorse/bbs_mod/BBSModClient.java
+index ede783f..7027a8f 100644
+--- a/src/client/java/mchorse/bbs_mod/BBSModClient.java
++++ b/src/client/java/mchorse/bbs_mod/BBSModClient.java
+@@ -1,6 +1,7 @@
+ package mchorse.bbs_mod;
+ 
+ import com.mojang.blaze3d.platform.InputConstants;
++import com.mojang.logging.LogUtils;
+ import com.mojang.blaze3d.platform.Window;
+ import com.mojang.blaze3d.systems.RenderSystem;
+ import com.mojang.blaze3d.vertex.BufferBuilder;
+@@ -106,6 +107,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
+ import net.minecraft.client.player.LocalPlayer;
+ import net.minecraft.client.renderer.GameRenderer;
+ import net.minecraft.network.chat.Component;
++import org.slf4j.Logger;
+ import net.minecraft.resources.Identifier;
+ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.entity.EquipmentSlot;
+@@ -119,7 +121,10 @@ import java.util.List;
+ 
+ public class BBSModClient implements ClientModInitializer
+ {
++    private static final Logger LOGGER = LogUtils.getLogger();
+     private static final KeyMapping.Category KEY_CATEGORY = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(BBSMod.MOD_ID, "main"));
++
++    private static boolean backendChecked;
+     private static final WorldExportWindowSession worldExportWindowSession = new WorldExportWindowSession();
+ 
+     private static TextureManager textures;
+@@ -585,6 +590,12 @@ public class BBSModClient implements ClientModInitializer
+ 
+         ClientTickEvents.START_CLIENT_TICK.register((client) ->
+         {
++            if (!backendChecked)
++            {
++                backendChecked = true;
++                checkGraphicsBackend(client);
++            }
++
+             CoreShaderOpacity.reloadIfRequested(client);
+             videos.update();
+             fonts.update();
+@@ -738,6 +749,24 @@ public class BBSModClient implements ClientModInitializer
+         }
+     }
+ 
++    /**
++     * BBS rendering runs on Minecraft's renderpearl abstraction and is tuned for the Vulkan
++     * backend. On any other backend (OpenGL) the mod still runs, but warn once that the visuals
++     * and pixel picking are validated against Vulkan.
++     */
++    private static void checkGraphicsBackend(Minecraft client)
++    {
++        String backend = RenderSystem.getDevice().getDeviceInfo().backendName();
++
++        if ("Vulkan".equalsIgnoreCase(backend))
++        {
++            return;
++        }
++
++        LOGGER.warn("BBS 2: graphics backend is \"{}\" - BBS rendering is Vulkan-first and is not validated on this backend. Switch to Vulkan in the video settings if BBS visuals look wrong.", backend);
++        client.showDebugChat(Component.literal("BBS 2: Vulkan graphics backend recommended (current: " + backend + ")"));
++    }
++
+     private void keyRecordVideo(Minecraft mc)
+     {
+         if (this.hasPendingVideoRecording())
+diff --git a/src/client/java/mchorse/bbs_mod/audio/Waveform.java b/src/client/java/mchorse/bbs_mod/audio/Waveform.java
+index 9fa5a0e..07b79d3 100644
+--- a/src/client/java/mchorse/bbs_mod/audio/Waveform.java
++++ b/src/client/java/mchorse/bbs_mod/audio/Waveform.java
+@@ -100,7 +100,7 @@ public class Waveform
+ 
+             texture.uploadTexture(pixels);
+             texture.setFilter(TextureFilter.NEAREST);
+-            texture.setWrapS(TextureWrap.CLAMP_TO_BORDER);
++            texture.setWrapS(TextureWrap.CLAMP_TO_EDGE);
+ 
+             this.sprites.add(texture);
+ 
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/DepthPicker.java b/src/client/java/mchorse/bbs_mod/graphics/DepthPicker.java
+index fb67d6b..0ba1f4b 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/DepthPicker.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/DepthPicker.java
+@@ -2,15 +2,15 @@ package mchorse.bbs_mod.graphics;
+ 
+ import com.mojang.blaze3d.pipeline.RenderTarget;
+ import com.mojang.blaze3d.systems.RenderSystem;
+-import mchorse.bbs_mod.graphics.texture.OpenGLTextures;
+ import com.mojang.logging.LogUtils;
++import mchorse.bbs_mod.graphics.texture.TextureReadback;
+ import mchorse.bbs_mod.utils.MathUtils;
+ import net.minecraft.client.Minecraft;
+ import org.joml.Matrix4f;
+ import org.joml.Vector4f;
+-import org.lwjgl.system.MemoryStack;
+ import org.slf4j.Logger;
+ 
++import java.nio.ByteBuffer;
+ import java.nio.FloatBuffer;
+ import java.util.function.Consumer;
+ 
+@@ -30,9 +30,9 @@ public class DepthPicker
+     private boolean hasProjection;
+     private boolean zeroToOne;
+ 
+-    private static float pickDepth(FloatBuffer buffer, int rw, int rh, int cx, int cy)
++    private static float pickDepth(float[] buffer, int rw, int rh, int cx, int cy)
+     {
+-        float center = buffer.get(cy * rw + cx);
++        float center = buffer[cy * rw + cx];
+ 
+         if (Float.isFinite(center) && center > 0F && center <= 1F)
+         {
+@@ -43,7 +43,7 @@ public class DepthPicker
+ 
+         for (int i = 0, c = rw * rh; i < c; i++)
+         {
+-            float d = buffer.get(i);
++            float d = buffer[i];
+ 
+             if (Float.isFinite(d) && d > nearest && d <= 1F)
+             {
+@@ -81,6 +81,11 @@ public class DepthPicker
+         }
+ 
+         Consumer<Float> callback = this.callback;
++        float u = this.u;
++        float v = this.v;
++        Matrix4f projection = new Matrix4f(this.projection);
++        boolean zeroToOne = this.zeroToOne;
++        boolean hasProjection = this.hasProjection;
+ 
+         this.pending = false;
+         this.callback = null;
+@@ -90,7 +95,7 @@ public class DepthPicker
+             return;
+         }
+ 
+-        if (!this.hasProjection)
++        if (!hasProjection)
+         {
+             LOGGER.warn("BBS depth pick: no world projection was captured this frame");
+             callback.accept(null);
+@@ -98,18 +103,14 @@ public class DepthPicker
+             return;
+         }
+ 
+-        callback.accept(this.read());
+-    }
+-
+-    private Float read()
+-    {
+         RenderTarget framebuffer = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+ 
+-        if (framebuffer == null || framebuffer.getDepthTexture() == null || !Float.isFinite(this.u) || !Float.isFinite(this.v))
++        if (framebuffer == null || framebuffer.getDepthTexture() == null || !Float.isFinite(u) || !Float.isFinite(v))
+         {
+             LOGGER.warn("BBS depth pick: no framebuffer");
++            callback.accept(null);
+ 
+-            return null;
++            return;
+         }
+ 
+         int w = framebuffer.width;
+@@ -118,12 +119,13 @@ public class DepthPicker
+         if (w <= 0 || h <= 0)
+         {
+             LOGGER.warn("BBS depth pick: framebuffer has no size ({}x{})", w, h);
++            callback.accept(null);
+ 
+-            return null;
++            return;
+         }
+ 
+-        int px = Math.round(this.u * (w - 1));
+-        int py = (h - 1) - Math.round(this.v * (h - 1));
++        int px = Math.round(u * (w - 1));
++        int py = (h - 1) - Math.round(v * (h - 1));
+ 
+         int x0 = MathUtils.clamp(px - RADIUS, 0, w - 1);
+         int y0 = MathUtils.clamp(py - RADIUS, 0, h - 1);
+@@ -131,42 +133,44 @@ public class DepthPicker
+         int y1 = MathUtils.clamp(py + RADIUS, 0, h - 1);
+         int rw = x1 - x0 + 1;
+         int rh = y1 - y0 + 1;
++        int cx = px - x0;
++        int cy = py - y0;
+ 
+-        float depth;
+-
+-        try (MemoryStack stack = MemoryStack.stackPush())
++        TextureReadback.read(framebuffer.getDepthTexture(), x0, y0, rw, rh, (ByteBuffer data) ->
+         {
+-            FloatBuffer buffer = stack.mallocFloat(rw * rh);
++            float[] buffer = new float[rw * rh];
++            FloatBuffer floats = data.asFloatBuffer();
+ 
+-            OpenGLTextures.readDepth(framebuffer.getDepthTexture(), x0, y0, rw, rh, buffer);
++            floats.get(buffer);
+ 
+-            depth = pickDepth(buffer, rw, rh, px - x0, py - y0);
+-        }
++            float depth = pickDepth(buffer, rw, rh, cx, cy);
+ 
+-        /* Nothing but sky / the far plane across the whole patch */
+-        if (depth <= 0F)
+-        {
+-            LOGGER.warn("BBS depth pick: nothing but sky at ({}, {}) in {}x{}", px, py, w, h);
++            /* Nothing but sky / the far plane across the whole patch */
++            if (depth <= 0F)
++            {
++                LOGGER.warn("BBS depth pick: nothing but sky at ({}, {}) in {}x{}", px, py, w, h);
++                callback.accept(null);
+ 
+-            return null;
+-        }
++                return;
++            }
+ 
+-        Float distance = this.toDistance(depth);
++            Float distance = toDistance(projection, zeroToOne, u, v, depth);
+ 
+-        LOGGER.info("BBS depth pick: depth {} at ({}, {}) in {}x{} -> {} blocks", depth, px, py, w, h, distance);
++            LOGGER.info("BBS depth pick: depth {} at ({}, {}) in {}x{} -> {} blocks", depth, px, py, w, h, distance);
+ 
+-        return distance;
++            callback.accept(distance);
++        });
+     }
+ 
+-    private Float toDistance(float depth)
++    private static Float toDistance(Matrix4f projection, boolean zeroToOne, float u, float v, float depth)
+     {
+-        float ndcX = 2F * this.u - 1F;
+-        float ndcY = 1F - 2F * this.v;
+-        float ndcZ = this.zeroToOne ? depth : 2F * depth - 1F;
++        float ndcX = 2F * u - 1F;
++        float ndcY = 1F - 2F * v;
++        float ndcZ = zeroToOne ? depth : 2F * depth - 1F;
+ 
+         Vector4f point = new Vector4f(ndcX, ndcY, ndcZ, 1F);
+ 
+-        new Matrix4f(this.projection).invert().transform(point);
++        new Matrix4f(projection).invert().transform(point);
+ 
+         if (point.w == 0F)
+         {
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/Framebuffer.java b/src/client/java/mchorse/bbs_mod/graphics/Framebuffer.java
+index eef4a6e..d8618d2 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/Framebuffer.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/Framebuffer.java
+@@ -9,8 +9,6 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+ import com.mojang.renderpearl.api.textures.FilterMode;
+ import com.mojang.renderpearl.api.textures.GpuTextureView;
+-import com.mojang.renderpearl.backend.opengl.GlConst;
+-import com.mojang.renderpearl.backend.opengl.GlStateManager;
+ import mchorse.bbs_mod.graphics.texture.Texture;
+ import net.minecraft.client.renderer.BindGroupLayouts;
+ import net.minecraft.resources.Identifier;
+@@ -25,16 +23,25 @@ import java.util.Map;
+ import java.util.Optional;
+ import java.util.OptionalDouble;
+ 
++/**
++ * A collection of color and depth textures that belong to one off-screen surface. The actual
++ * framebuffer object is created on demand by the render backends whenever a {@link RenderPass}
++ * is opened with any of the attached texture views; this class only keeps track of which
++ * texture plays which role.
++ */
+ public class Framebuffer implements AutoCloseable
+ {
++    public enum Attachment
++    {
++        COLOR, DEPTH
++    }
++
+     private static final Map<GpuFormat, RenderPipeline> BLIT_PIPELINES = new EnumMap<>(GpuFormat.class);
+     private static final Map<GpuFormat, RenderPipeline> OPAQUE_BLIT_PIPELINES = new EnumMap<>(GpuFormat.class);
+ 
+-    public int id = -1;
+     public final List<Texture> textures = new ArrayList<>();
+ 
+-    private final Map<Texture, Integer> attachments = new HashMap<>();
+-    private final Map<Integer, Integer> attachedIds = new HashMap<>();
++    private final Map<Texture, Attachment> attachments = new HashMap<>();
+     private boolean deleteTextures;
+     private boolean closed;
+ 
+@@ -80,7 +87,7 @@ public class Framebuffer implements AutoCloseable
+     {
+         for (Texture texture : this.textures)
+         {
+-            if (this.attachments.get(texture) == GlConst.GL_COLOR_ATTACHMENT0)
++            if (this.attachments.get(texture) == Attachment.COLOR)
+             {
+                 return texture;
+             }
+@@ -93,7 +100,7 @@ public class Framebuffer implements AutoCloseable
+     {
+         for (Texture texture : this.textures)
+         {
+-            if (texture.getFormat().isDepth())
++            if (this.attachments.get(texture) == Attachment.DEPTH)
+             {
+                 return texture;
+             }
+@@ -104,10 +111,10 @@ public class Framebuffer implements AutoCloseable
+ 
+     public Framebuffer attach(Texture texture)
+     {
+-        return this.attach(texture, texture.getFormat().attachment);
++        return this.attach(texture, texture.getFormat().isDepth() ? Attachment.DEPTH : Attachment.COLOR);
+     }
+ 
+-    public Framebuffer attach(Texture texture, int attachment)
++    public Framebuffer attach(Texture texture, Attachment attachment)
+     {
+         if (this.closed)
+         {
+@@ -133,6 +140,10 @@ public class Framebuffer implements AutoCloseable
+         return encoder.createRenderPass(() -> label, this.getMainTexture().getTextureView(), clearColor, depthView, clearDepth);
+     }
+ 
++    /**
++     * No-op: a framebuffer is not bound as a whole anymore, every draw goes through a render
++     * pass targeting one of the attached texture views.
++     */
+     public void applyClear()
+     {
+         this.clear();
+@@ -140,12 +151,10 @@ public class Framebuffer implements AutoCloseable
+     }
+ 
+     public void apply()
+-    {
+-        Texture texture = this.getMainTexture();
++    {}
+ 
+-        this.bind();
+-        GlStateManager._viewport(0, 0, texture.width, texture.height);
+-    }
++    public void unbind()
++    {}
+ 
+     public void clear()
+     {
+@@ -167,40 +176,6 @@ public class Framebuffer implements AutoCloseable
+         }
+     }
+ 
+-    public void bind()
+-    {
+-        if (this.closed)
+-        {
+-            throw new IllegalStateException("Cannot bind a deleted framebuffer");
+-        }
+-
+-        if (this.id < 0)
+-        {
+-            this.id = GlStateManager.glGenFramebuffers();
+-        }
+-
+-        GlStateManager._glBindFramebuffer(GlConst.GL_FRAMEBUFFER, this.id);
+-
+-        for (Texture texture : this.textures)
+-        {
+-            int attachment = this.attachments.get(texture);
+-            int id = texture.id;
+-
+-            texture.getTexture();
+-
+-            if (this.attachedIds.getOrDefault(attachment, -1) != id)
+-            {
+-                GlStateManager._glFramebufferTexture2D(GlConst.GL_FRAMEBUFFER, attachment, texture.target, id, 0);
+-                this.attachedIds.put(attachment, id);
+-            }
+-        }
+-    }
+-
+-    public void unbind()
+-    {
+-        GlStateManager._glBindFramebuffer(GlConst.GL_FRAMEBUFFER, 0);
+-    }
+-
+     public void resize(int w, int h)
+     {
+         for (Texture texture : this.textures)
+@@ -219,12 +194,6 @@ public class Framebuffer implements AutoCloseable
+     {
+         this.closed = true;
+ 
+-        if (this.id >= 0)
+-        {
+-            GlStateManager._glDeleteFramebuffers(this.id);
+-            this.id = -1;
+-        }
+-
+         if (this.deleteTextures)
+         {
+             for (Texture texture : this.textures)
+@@ -235,6 +204,5 @@ public class Framebuffer implements AutoCloseable
+ 
+         this.textures.clear();
+         this.attachments.clear();
+-        this.attachedIds.clear();
+     }
+ }
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/shader/BBSMesh.java b/src/client/java/mchorse/bbs_mod/graphics/shader/BBSMesh.java
+index 3967d73..ecfd17e 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/shader/BBSMesh.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/shader/BBSMesh.java
+@@ -29,7 +29,6 @@ import java.util.Set;
+ public final class BBSMesh implements BBSRenderCommand
+ {
+     private static Adapter adapter;
+-    private static int modelViewOverrides;
+ 
+     final BBSGeometry geometry;
+     final List<VertexFormat> formats;
+@@ -47,11 +46,6 @@ public final class BBSMesh implements BBSRenderCommand
+         BBSMesh.adapter = adapter;
+     }
+ 
+-    public static boolean hasModelViewOverride()
+-    {
+-        return modelViewOverrides > 0;
+-    }
+-
+     public BBSMesh(MeshData mesh, BBSShader shader, BBSShader.DrawState drawState, Map<String, TextureViewAndSampler> samplers)
+     {
+         this(new BBSGeometry(mesh, false), shader, drawState, samplers);
+@@ -261,7 +255,6 @@ public final class BBSMesh implements BBSRenderCommand
+                 /* Iris reads the normal and inverse matrices from RenderSystem at draw time. */
+                 modelView.pushMatrix();
+                 modelView.set(this.modelView);
+-                modelViewOverrides++;
+             }
+ 
+             try
+@@ -273,7 +266,6 @@ public final class BBSMesh implements BBSRenderCommand
+                 if (modelView != null)
+                 {
+                     modelView.popMatrix();
+-                    modelViewOverrides--;
+                 }
+             }
+         }
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/OpenGLTextures.java b/src/client/java/mchorse/bbs_mod/graphics/texture/OpenGLTextures.java
+deleted file mode 100644
+index 231d145..0000000
+--- a/src/client/java/mchorse/bbs_mod/graphics/texture/OpenGLTextures.java
++++ /dev/null
+@@ -1,249 +0,0 @@
+-package mchorse.bbs_mod.graphics.texture;
+-
+-import com.mojang.blaze3d.systems.RenderSystem;
+-import com.mojang.renderpearl.api.textures.GpuSampler;
+-import com.mojang.renderpearl.api.textures.GpuTexture;
+-import com.mojang.renderpearl.backend.opengl.GlSampler;
+-import com.mojang.renderpearl.backend.opengl.GlStateManager;
+-import com.mojang.renderpearl.backend.opengl.GlTexture;
+-import org.lwjgl.opengl.GL11;
+-import org.lwjgl.opengl.GL12;
+-import org.lwjgl.opengl.GL21;
+-import org.lwjgl.opengl.GL30;
+-import org.lwjgl.opengl.GL33;
+-import org.lwjgl.system.MemoryStack;
+-import org.lwjgl.system.MemoryUtil;
+-
+-import java.nio.ByteBuffer;
+-import java.nio.FloatBuffer;
+-
+-public final class OpenGLTextures
+-{
+-    public static int getId(GpuTexture texture)
+-    {
+-        if (texture instanceof GlTexture glTexture)
+-        {
+-            return glTexture.glId();
+-        }
+-
+-        throw new IllegalStateException("BBS texture operations require the OpenGL backend");
+-    }
+-
+-    public static void generateMipmap(GpuTexture texture)
+-    {
+-        RenderSystem.assertOnRenderThread();
+-
+-        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+-
+-        try
+-        {
+-            GlStateManager._bindTexture(getId(texture));
+-
+-            int base = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL);
+-            int last = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL);
+-
+-            try
+-            {
+-                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, 0);
+-                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, texture.getMipLevels() - 1);
+-                GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
+-            }
+-            finally
+-            {
+-                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_BASE_LEVEL, base);
+-                GlStateManager._texParameter(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, last);
+-            }
+-        }
+-        finally
+-        {
+-            GlStateManager._bindTexture(previous);
+-        }
+-    }
+-
+-    public static void configureSampler(GpuSampler sampler, TextureFilter filter, boolean mipmap, TextureWrap wrapS, TextureWrap wrapT)
+-    {
+-        if (!(sampler instanceof GlSampler glSampler))
+-        {
+-            throw new IllegalStateException("BBS texture sampling requires the OpenGL backend");
+-        }
+-
+-        int minFilter = mipmap ? (filter.isLinear() ? GL11.GL_LINEAR_MIPMAP_NEAREST : GL11.GL_NEAREST_MIPMAP_NEAREST) : filter.gl;
+-
+-        GL33.glSamplerParameteri(glSampler.getId(), GL11.GL_TEXTURE_MIN_FILTER, minFilter);
+-        GL33.glSamplerParameteri(glSampler.getId(), GL11.GL_TEXTURE_WRAP_S, wrapS.gl);
+-        GL33.glSamplerParameteri(glSampler.getId(), GL11.GL_TEXTURE_WRAP_T, wrapT.gl);
+-    }
+-
+-    public static ByteBuffer readRGBA(GpuTexture texture)
+-    {
+-        RenderSystem.assertOnRenderThread();
+-
+-        ByteBuffer pixels = MemoryUtil.memAlloc(Math.multiplyExact(Math.multiplyExact(texture.getWidth(0), texture.getHeight(0)), 4));
+-        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+-        int packBuffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+-        int alignment = GL11.glGetInteger(GL11.GL_PACK_ALIGNMENT);
+-        int rowLength = GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH);
+-        int skipRows = GL11.glGetInteger(GL11.GL_PACK_SKIP_ROWS);
+-        int skipPixels = GL11.glGetInteger(GL11.GL_PACK_SKIP_PIXELS);
+-        int imageHeight = GL11.glGetInteger(GL12.GL_PACK_IMAGE_HEIGHT);
+-        int skipImages = GL11.glGetInteger(GL12.GL_PACK_SKIP_IMAGES);
+-
+-        try
+-        {
+-            GlStateManager._bindTexture(getId(texture));
+-            GlStateManager._glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, 1);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, 0);
+-            GlStateManager._pixelStore(GL12.GL_PACK_IMAGE_HEIGHT, 0);
+-            GlStateManager._pixelStore(GL12.GL_PACK_SKIP_IMAGES, 0);
+-            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+-
+-            return pixels;
+-        }
+-        catch (RuntimeException | Error e)
+-        {
+-            MemoryUtil.memFree(pixels);
+-
+-            throw e;
+-        }
+-        finally
+-        {
+-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, alignment);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, rowLength);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, skipRows);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, skipPixels);
+-            GlStateManager._pixelStore(GL12.GL_PACK_IMAGE_HEIGHT, imageHeight);
+-            GlStateManager._pixelStore(GL12.GL_PACK_SKIP_IMAGES, skipImages);
+-            GlStateManager._glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, packBuffer);
+-            GlStateManager._bindTexture(previous);
+-        }
+-    }
+-
+-    public static void readBGR(GpuTexture texture, int packBuffer, ByteBuffer pixels)
+-    {
+-        RenderSystem.assertOnRenderThread();
+-
+-        int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+-        int previousBuffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+-        int alignment = GL11.glGetInteger(GL11.GL_PACK_ALIGNMENT);
+-        int rowLength = GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH);
+-        int skipRows = GL11.glGetInteger(GL11.GL_PACK_SKIP_ROWS);
+-        int skipPixels = GL11.glGetInteger(GL11.GL_PACK_SKIP_PIXELS);
+-        int imageHeight = GL11.glGetInteger(GL12.GL_PACK_IMAGE_HEIGHT);
+-        int skipImages = GL11.glGetInteger(GL12.GL_PACK_SKIP_IMAGES);
+-
+-        try
+-        {
+-            GlStateManager._bindTexture(getId(texture));
+-            GlStateManager._glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, packBuffer);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, 1);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, 0);
+-            GlStateManager._pixelStore(GL12.GL_PACK_IMAGE_HEIGHT, 0);
+-            GlStateManager._pixelStore(GL12.GL_PACK_SKIP_IMAGES, 0);
+-
+-            if (packBuffer == 0)
+-            {
+-                GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL12.GL_BGR, GL11.GL_UNSIGNED_BYTE, pixels);
+-            }
+-            else
+-            {
+-                GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL12.GL_BGR, GL11.GL_UNSIGNED_BYTE, 0L);
+-            }
+-        }
+-        finally
+-        {
+-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, alignment);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, rowLength);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, skipRows);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, skipPixels);
+-            GlStateManager._pixelStore(GL12.GL_PACK_IMAGE_HEIGHT, imageHeight);
+-            GlStateManager._pixelStore(GL12.GL_PACK_SKIP_IMAGES, skipImages);
+-            GlStateManager._glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previousBuffer);
+-            GlStateManager._bindTexture(previousTexture);
+-        }
+-    }
+-
+-    public static void readDepth(GpuTexture texture, int x, int y, int width, int height, FloatBuffer pixels)
+-    {
+-        RenderSystem.assertOnRenderThread();
+-
+-        if (!texture.getFormat().hasDepthAspect() || x < 0 || y < 0 || width < 1 || height < 1 || x + width > texture.getWidth(0) || y + height > texture.getHeight(0) || pixels.remaining() < Math.multiplyExact(width, height))
+-        {
+-            throw new IllegalArgumentException("Invalid depth readback region");
+-        }
+-
+-        readPixels(texture, x, y, width, height, true, GL11.GL_FLOAT, MemoryUtil.memAddress(pixels));
+-    }
+-
+-    public static void readColor(GpuTexture texture, int x, int y, int width, int height, FloatBuffer pixels)
+-    {
+-        RenderSystem.assertOnRenderThread();
+-
+-        if (texture.getFormat().hasDepthAspect() || x < 0 || y < 0 || width < 1 || height < 1 || x + width > texture.getWidth(0) || y + height > texture.getHeight(0) || pixels.remaining() < Math.multiplyExact(Math.multiplyExact(width, height), 4))
+-        {
+-            throw new IllegalArgumentException("Invalid color readback region");
+-        }
+-
+-        readPixels(texture, x, y, width, height, false, GL11.GL_FLOAT, MemoryUtil.memAddress(pixels));
+-    }
+-
+-    public static int readColor(GpuTexture texture, int x, int y)
+-    {
+-        RenderSystem.assertOnRenderThread();
+-
+-        if (texture.getFormat().hasDepthAspect() || x < 0 || y < 0 || x >= texture.getWidth(0) || y >= texture.getHeight(0))
+-        {
+-            throw new IllegalArgumentException("Invalid color readback position");
+-        }
+-
+-        try (MemoryStack stack = MemoryStack.stackPush())
+-        {
+-            ByteBuffer pixel = stack.malloc(4);
+-
+-            readPixels(texture, x, y, 1, 1, false, GL11.GL_UNSIGNED_BYTE, MemoryUtil.memAddress(pixel));
+-
+-            return (Byte.toUnsignedInt(pixel.get(3)) << 24) | (Byte.toUnsignedInt(pixel.get(0)) << 16) | (Byte.toUnsignedInt(pixel.get(1)) << 8) | Byte.toUnsignedInt(pixel.get(2));
+-        }
+-    }
+-
+-    private static void readPixels(GpuTexture texture, int x, int y, int width, int height, boolean depth, int type, long address)
+-    {
+-        int previous = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+-        int packBuffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
+-        int alignment = GL11.glGetInteger(GL11.GL_PACK_ALIGNMENT);
+-        int rowLength = GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH);
+-        int skipRows = GL11.glGetInteger(GL11.GL_PACK_SKIP_ROWS);
+-        int skipPixels = GL11.glGetInteger(GL11.GL_PACK_SKIP_PIXELS);
+-        int swapBytes = GL11.glGetInteger(GL11.GL_PACK_SWAP_BYTES);
+-        int framebuffer = GlStateManager.glGenFramebuffers();
+-
+-        try
+-        {
+-            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, framebuffer);
+-            GlStateManager._glFramebufferTexture2D(GL30.GL_READ_FRAMEBUFFER, depth ? GL30.GL_DEPTH_ATTACHMENT : GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, getId(texture), 0);
+-            GL11.glReadBuffer(depth ? GL11.GL_NONE : GL30.GL_COLOR_ATTACHMENT0);
+-            GlStateManager._glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, 1);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, 0);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SWAP_BYTES, 0);
+-            GL11.nglReadPixels(x, y, width, height, depth ? GL11.GL_DEPTH_COMPONENT : GL11.GL_RGBA, type, address);
+-        }
+-        finally
+-        {
+-            GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, alignment);
+-            GlStateManager._pixelStore(GL11.GL_PACK_ROW_LENGTH, rowLength);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_ROWS, skipRows);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SKIP_PIXELS, skipPixels);
+-            GlStateManager._pixelStore(GL11.GL_PACK_SWAP_BYTES, swapBytes);
+-            GlStateManager._glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, packBuffer);
+-            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previous);
+-            GlStateManager._glDeleteFramebuffers(framebuffer);
+-        }
+-    }
+-}
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/Texture.java b/src/client/java/mchorse/bbs_mod/graphics/texture/Texture.java
+index c94ccf1..6097418 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/texture/Texture.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/texture/Texture.java
+@@ -1,32 +1,30 @@
+ package mchorse.bbs_mod.graphics.texture;
+ 
++import com.mojang.blaze3d.platform.NativeImage;
+ import com.mojang.blaze3d.systems.RenderSystem;
++import com.mojang.renderpearl.api.commands.CommandEncoder;
+ import com.mojang.renderpearl.api.device.GpuDevice;
+ import com.mojang.renderpearl.api.textures.GpuSampler;
+ import com.mojang.renderpearl.api.textures.GpuTexture;
+ import com.mojang.renderpearl.api.textures.GpuTextureView;
+-import com.mojang.renderpearl.backend.opengl.GlStateManager;
+ import com.mojang.renderpearl.util.TextureViewAndSampler;
+ import mchorse.bbs_mod.utils.resources.Pixels;
+-import org.lwjgl.opengl.GL11;
+-import org.lwjgl.opengl.GL13;
++import net.minecraft.client.renderer.texture.MipmapGenerator;
++import net.minecraft.client.renderer.texture.MipmapStrategy;
++import net.minecraft.resources.Identifier;
+ import org.lwjgl.system.MemoryUtil;
+ 
+ import java.nio.ByteBuffer;
+-import java.util.HashMap;
+-import java.util.Map;
+-import java.util.OptionalDouble;
+ 
+ public class Texture implements AutoCloseable
+ {
+-    public int id = -1;
+-    public final int target = GL11.GL_TEXTURE_2D;
+     public int width;
+     public int height;
+ 
+     private boolean mipmap;
+     private boolean mipmapEnabled;
+     private boolean closed;
++    private boolean keepPixels = true;
+     private AnimatedTexture parent;
+     private TextureFormat format = TextureFormat.RGBA_U8;
+     private TextureFilter filter = TextureFilter.NEAREST;
+@@ -34,11 +32,32 @@ public class Texture implements AutoCloseable
+     private TextureWrap wrapT = TextureWrap.REPEAT;
+     private GpuTexture texture;
+     private GpuTextureView view;
+-    private final Map<Sampling, GpuSampler> samplers = new HashMap<>();
++    private ByteBuffer cpuPixels;
+ 
+     public static Pixels pixelsFromTexture(Texture texture)
+     {
+-        return texture.isValid() ? new Pixels(OpenGLTextures.readRGBA(texture.getTexture()), texture.width, texture.height) : null;
++        if (texture == null || !texture.isValid() || texture.cpuPixels == null)
++        {
++            return null;
++        }
++
++        ByteBuffer copy = MemoryUtil.memAlloc(texture.cpuPixels.capacity());
++
++        try
++        {
++            ByteBuffer source = texture.cpuPixels.duplicate();
++
++            source.clear();
++            copy.put(source);
++            copy.flip();
++        }
++        catch (RuntimeException | Error e)
++        {
++            MemoryUtil.memFree(copy);
++            throw e;
++        }
++
++        return new Pixels(copy, texture.width, texture.height);
+     }
+ 
+     public static Texture textureFromPixels(Pixels pixels, TextureFilter filter)
+@@ -75,6 +94,21 @@ public class Texture implements AutoCloseable
+         return this.format;
+     }
+ 
++    /**
++     * Whether the last uploaded pixels are kept in CPU memory, so that the texture can be
++     * read back ({@link #pixelsFromTexture(Texture)}) or its mipmaps rebuilt on the CPU.
++     */
++    public void setKeepPixels(boolean keep)
++    {
++        this.keepPixels = keep;
++
++        if (!keep && this.cpuPixels != null)
++        {
++            MemoryUtil.memFree(this.cpuPixels);
++            this.cpuPixels = null;
++        }
++    }
++
+     public GpuTexture getTexture()
+     {
+         if (!this.isValid())
+@@ -96,25 +130,7 @@ public class Texture implements AutoCloseable
+     {
+         this.getTexture();
+ 
+-        Sampling sampling = new Sampling(this.filter, this.mipmapEnabled, this.wrapS, this.wrapT);
+-
+-        return this.samplers.computeIfAbsent(sampling, key ->
+-        {
+-            GpuSampler sampler = RenderSystem.getDevice().createSampler(key.wrapS().mode, key.wrapT().mode, key.filter().mode, key.filter().mode, 1, OptionalDouble.of(key.mipmap() ? 4D : 0D));
+-
+-            try
+-            {
+-                OpenGLTextures.configureSampler(sampler, key.filter(), key.mipmap(), key.wrapS(), key.wrapT());
+-
+-                return sampler;
+-            }
+-            catch (RuntimeException | Error e)
+-            {
+-                sampler.close();
+-
+-                throw e;
+-            }
+-        });
++        return RenderSystem.getSamplerCache().getSampler(this.wrapS.mode, this.wrapT.mode, this.filter.mode, this.filter.mode, this.mipmap && this.mipmapEnabled);
+     }
+ 
+     public TextureViewAndSampler getSamplerBinding()
+@@ -137,28 +153,6 @@ public class Texture implements AutoCloseable
+         return !this.closed && this.texture != null && !this.texture.isClosed();
+     }
+ 
+-    public void bind()
+-    {
+-        GlStateManager._bindTexture(OpenGLTextures.getId(this.getTexture()));
+-    }
+-
+-    public void bind(int unit)
+-    {
+-        GlStateManager._activeTexture(GL13.GL_TEXTURE0 + unit);
+-        this.bind();
+-    }
+-
+-    public void unbind()
+-    {
+-        GlStateManager._bindTexture(0);
+-    }
+-
+-    public void unbind(int unit)
+-    {
+-        GlStateManager._activeTexture(GL13.GL_TEXTURE0 + unit);
+-        this.unbind();
+-    }
+-
+     public void setFormat(TextureFormat format)
+     {
+         this.format = format;
+@@ -211,13 +205,6 @@ public class Texture implements AutoCloseable
+     {
+         this.closed = true;
+         this.releaseStorage();
+-
+-        for (GpuSampler sampler : this.samplers.values())
+-        {
+-            sampler.close();
+-        }
+-
+-        this.samplers.clear();
+     }
+ 
+     private void releaseStorage()
+@@ -234,7 +221,12 @@ public class Texture implements AutoCloseable
+             this.texture = null;
+         }
+ 
+-        this.id = -1;
++        if (this.cpuPixels != null)
++        {
++            MemoryUtil.memFree(this.cpuPixels);
++            this.cpuPixels = null;
++        }
++
+         this.mipmap = false;
+     }
+ 
+@@ -263,11 +255,9 @@ public class Texture implements AutoCloseable
+         GpuDevice device = RenderSystem.getDevice();
+         GpuTexture texture = device.createTexture("BBS texture", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT, this.format.gpu, width, height, 1, levels);
+         GpuTextureView view;
+-        int id;
+ 
+         try
+         {
+-            id = OpenGLTextures.getId(texture);
+             view = device.createTextureView(texture);
+         }
+         catch (RuntimeException | Error e)
+@@ -280,7 +270,6 @@ public class Texture implements AutoCloseable
+         this.releaseStorage();
+         this.texture = texture;
+         this.view = view;
+-        this.id = id;
+         this.width = width;
+         this.height = height;
+     }
+@@ -312,8 +301,34 @@ public class Texture implements AutoCloseable
+             }
+ 
+             this.setFormat(TextureFormat.RGBA_U8);
+-            this.allocate(pixels.width, pixels.height, Math.min(5, 32 - Integer.numberOfLeadingZeros(Math.max(pixels.width, pixels.height))));
+-            RenderSystem.getDevice().createCommandEncoder().writeToTexture(this.texture, data, 0, 0, 0, 0, pixels.width, pixels.height);
++            this.allocate(pixels.width, pixels.height, Math.min(5, 1 + (31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(pixels.width, pixels.height))))));
++
++            int size = Math.multiplyExact(count, 4);
++            ByteBuffer payload = data.duplicate();
++
++            payload.position(0);
++            payload.limit(size);
++
++            if (this.keepPixels)
++            {
++                if (this.cpuPixels == null || this.cpuPixels.capacity() != size)
++                {
++                    if (this.cpuPixels != null)
++                    {
++                        MemoryUtil.memFree(this.cpuPixels);
++                    }
++
++                    this.cpuPixels = MemoryUtil.memAlloc(size);
++                }
++
++                ByteBuffer source = payload.duplicate();
++
++                this.cpuPixels.clear();
++                this.cpuPixels.put(source);
++                this.cpuPixels.flip();
++            }
++
++            RenderSystem.getDevice().createCommandEncoder().writeToTexture(this.texture, payload, 0, 0, 0, 0, pixels.width, pixels.height);
+         }
+         finally
+         {
+@@ -343,12 +358,74 @@ public class Texture implements AutoCloseable
+         }
+     }
+ 
++    /**
++     * Builds the mip chain on the CPU (the backends only expose texture writes, not shader-free
++     * mipmap generation) and writes every level into the texture's mip storage.
++     */
+     public void generateMipmap()
+     {
+-        OpenGLTextures.generateMipmap(this.getTexture());
+-        this.mipmap = true;
+-    }
++        GpuTexture texture = this.getTexture();
++        int levels = texture.getMipLevels();
++
++        if (levels < 2 || this.format != TextureFormat.RGBA_U8 || this.cpuPixels == null)
++        {
++            return;
++        }
++
++        int w = texture.getWidth(0);
++        int h = texture.getHeight(0);
++
++        if (this.cpuPixels.capacity() != Math.multiplyExact(Math.multiplyExact(w, h), 4))
++        {
++            return;
++        }
++
++        /* Only halve while both axes stay at least one texel */
++        int usable = Math.min(levels, 1 + (31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(w, h)))));
+ 
+-    private record Sampling(TextureFilter filter, boolean mipmap, TextureWrap wrapS, TextureWrap wrapT)
+-    {}
++        if (usable < 2)
++        {
++            return;
++        }
++
++        NativeImage base = new NativeImage(w, h, false);
++        NativeImage[] mips = null;
++
++        try
++        {
++            ByteBuffer dest = base.getPixelBytes();
++
++            dest.clear();
++            dest.put(this.cpuPixels.duplicate().clear());
++
++            mips = MipmapGenerator.generateMipLevels(Identifier.fromNamespaceAndPath("bbs", "texture"), new NativeImage[] {base}, usable - 1, MipmapStrategy.AUTO, 0F, base.computeTransparency());
++
++            CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
++
++            for (int i = 1; i < mips.length; i++)
++            {
++                encoder.writeToTexture(texture, mips[i], i, 0, 0, 0);
++            }
++
++            this.mipmap = true;
++        }
++        finally
++        {
++            if (mips != null)
++            {
++                for (NativeImage image : mips)
++                {
++                    if (image != null && !image.isClosed())
++                    {
++                        image.close();
++                    }
++                }
++            }
++
++            if (!base.isClosed())
++            {
++                base.close();
++            }
++        }
++    }
+ }
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFilter.java b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFilter.java
+index 8a82ad6..f096456 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFilter.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFilter.java
+@@ -1,20 +1,17 @@
+ package mchorse.bbs_mod.graphics.texture;
+ 
+-import com.mojang.renderpearl.backend.opengl.GlConst;
+ import com.mojang.renderpearl.api.textures.FilterMode;
+ 
+ public enum TextureFilter
+ {
+-    NEAREST(FilterMode.NEAREST, GlConst.GL_NEAREST),
+-    LINEAR(FilterMode.LINEAR, GlConst.GL_LINEAR);
++    NEAREST(FilterMode.NEAREST),
++    LINEAR(FilterMode.LINEAR);
+ 
+     public final FilterMode mode;
+-    public final int gl;
+ 
+-    private TextureFilter(FilterMode mode, int gl)
++    private TextureFilter(FilterMode mode)
+     {
+         this.mode = mode;
+-        this.gl = gl;
+     }
+ 
+     public boolean isLinear()
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFormat.java b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFormat.java
+index 16a5fc2..12a4a17 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFormat.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureFormat.java
+@@ -1,32 +1,21 @@
+ package mchorse.bbs_mod.graphics.texture;
+ 
+-import com.mojang.renderpearl.backend.opengl.GlConst;
+ import com.mojang.renderpearl.api.GpuFormat;
+-import org.lwjgl.opengl.GL11;
+-import org.lwjgl.opengl.GL30;
+ 
+ public enum TextureFormat
+ {
+-    RGBA_U8(GpuFormat.RGBA8_UNORM, GlConst.GL_RGBA8, GlConst.GL_RGBA, GlConst.GL_UNSIGNED_BYTE, GlConst.GL_COLOR_ATTACHMENT0),
+-    R_U8(GpuFormat.R8_UNORM, GL30.GL_R8, GL11.GL_RED, GlConst.GL_UNSIGNED_BYTE, GlConst.GL_COLOR_ATTACHMENT0),
+-    RGBA_F16(GpuFormat.RGBA16_FLOAT, GL30.GL_RGBA16F, GlConst.GL_RGBA, GlConst.GL_FLOAT, GlConst.GL_COLOR_ATTACHMENT0),
+-    RGBA_F32(GpuFormat.RGBA32_FLOAT, GL30.GL_RGBA32F, GlConst.GL_RGBA, GlConst.GL_FLOAT, GlConst.GL_COLOR_ATTACHMENT0),
+-    DEPTH_F24(GpuFormat.D32_FLOAT, GL30.GL_DEPTH_COMPONENT32F, GlConst.GL_DEPTH_COMPONENT, GlConst.GL_FLOAT, GlConst.GL_DEPTH_ATTACHMENT),
+-    DEPTH_STENCIL(GpuFormat.D32_FLOAT_S8_UINT, GL30.GL_DEPTH32F_STENCIL8, GL30.GL_DEPTH_STENCIL, GL30.GL_FLOAT_32_UNSIGNED_INT_24_8_REV, GL30.GL_DEPTH_STENCIL_ATTACHMENT);
++    RGBA_U8(GpuFormat.RGBA8_UNORM),
++    R_U8(GpuFormat.R8_UNORM),
++    RGBA_F16(GpuFormat.RGBA16_FLOAT),
++    RGBA_F32(GpuFormat.RGBA32_FLOAT),
++    DEPTH_F24(GpuFormat.D32_FLOAT),
++    DEPTH_STENCIL(GpuFormat.D32_FLOAT_S8_UINT);
+ 
+     public final GpuFormat gpu;
+-    public final int internal;
+-    public final int format;
+-    public final int type;
+-    public final int attachment;
+ 
+-    private TextureFormat(GpuFormat gpu, int internal, int format, int type, int attachment)
++    private TextureFormat(GpuFormat gpu)
+     {
+         this.gpu = gpu;
+-        this.internal = internal;
+-        this.format = format;
+-        this.type = type;
+-        this.attachment = attachment;
+     }
+ 
+     public boolean isDepth()
+@@ -36,6 +25,6 @@ public enum TextureFormat
+ 
+     public boolean isColor()
+     {
+-        return this.attachment == GlConst.GL_COLOR_ATTACHMENT0;
++        return this.gpu.hasColorAspect();
+     }
+ }
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureManager.java b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureManager.java
+index 128ff03..7523f51 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureManager.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureManager.java
+@@ -107,12 +107,12 @@ public class TextureManager implements IWatchDogListener
+ 
+     public void bind(Link texture)
+     {
+-        this.getTexture(texture).bind();
++        this.bind(texture, 0);
+     }
+ 
+     public void bind(Link texture, int unit)
+     {
+-        this.getTexture(texture).bind(unit);
++        this.bindTexture(this.getTexture(texture), unit);
+     }
+ 
+     public boolean has(Link link)
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureReadback.java b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureReadback.java
+new file mode 100644
+index 0000000..2984abf
+--- /dev/null
++++ b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureReadback.java
+@@ -0,0 +1,60 @@
++package mchorse.bbs_mod.graphics.texture;
++
++import com.mojang.blaze3d.systems.RenderSystem;
++import com.mojang.renderpearl.api.buffers.GpuBuffer;
++import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
++import com.mojang.renderpearl.api.textures.GpuTexture;
++
++import java.nio.ByteBuffer;
++import java.util.function.Consumer;
++
++/**
++ * Backend-agnostic texture readback built on renderpearl's {@code copyTextureToBuffer}.
++ * <p>
++ * The callback runs once on the render thread (after the copy completed), the buffer is
++ * mapped for reading while the callback runs and released afterwards.
++ */
++public final class TextureReadback
++{
++    private TextureReadback()
++    {}
++
++    public static void read(GpuTexture texture, int x, int y, int width, int height, Consumer<ByteBuffer> callback)
++    {
++        if (texture == null || texture.isClosed())
++        {
++            return;
++        }
++
++        int blockSize = texture.getFormat().blockSize();
++        long size = (long) width * (long) height * (long) blockSize;
++
++        if (width < 1 || height < 1 || size <= 0L || size > Integer.MAX_VALUE)
++        {
++            return;
++        }
++
++        GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "BBS texture readback", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, size);
++
++        try
++        {
++            RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(texture, buffer, 0L, () ->
++            {
++                try (GpuBufferSlice.MappedView view = buffer.map(true, false))
++                {
++                    callback.accept(view.data());
++                }
++                finally
++                {
++                    buffer.close();
++                }
++            }, 0, x, y, width, height);
++        }
++        catch (RuntimeException | Error e)
++        {
++            buffer.close();
++
++            throw e;
++        }
++    }
++}
+diff --git a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureWrap.java b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureWrap.java
+index 18c4c10..324d0e9 100644
+--- a/src/client/java/mchorse/bbs_mod/graphics/texture/TextureWrap.java
++++ b/src/client/java/mchorse/bbs_mod/graphics/texture/TextureWrap.java
+@@ -1,22 +1,16 @@
+ package mchorse.bbs_mod.graphics.texture;
+ 
+-import com.mojang.renderpearl.backend.opengl.GlConst;
+ import com.mojang.renderpearl.api.textures.AddressMode;
+-import org.lwjgl.opengl.GL11;
+-import org.lwjgl.opengl.GL13;
+ 
+ public enum TextureWrap
+ {
+-    REPEAT(AddressMode.REPEAT, GL11.GL_REPEAT),
+-    CLAMP_TO_EDGE(AddressMode.CLAMP_TO_EDGE, GlConst.GL_CLAMP_TO_EDGE),
+-    CLAMP_TO_BORDER(AddressMode.CLAMP_TO_EDGE, GL13.GL_CLAMP_TO_BORDER);
++    REPEAT(AddressMode.REPEAT),
++    CLAMP_TO_EDGE(AddressMode.CLAMP_TO_EDGE);
+ 
+     public final AddressMode mode;
+-    public final int gl;
+ 
+-    private TextureWrap(AddressMode mode, int gl)
++    private TextureWrap(AddressMode mode)
+     {
+         this.mode = mode;
+-        this.gl = gl;
+     }
+ }
+diff --git a/src/client/java/mchorse/bbs_mod/mixin/client/iris/GlCommandEncoderMixin.java b/src/client/java/mchorse/bbs_mod/mixin/client/iris/GlCommandEncoderMixin.java
+deleted file mode 100644
+index d114b09..0000000
+--- a/src/client/java/mchorse/bbs_mod/mixin/client/iris/GlCommandEncoderMixin.java
++++ /dev/null
+@@ -1,26 +0,0 @@
+-package mchorse.bbs_mod.mixin.client.iris;
+-
+-import com.mojang.renderpearl.backend.opengl.GlRenderPipeline;
+-import mchorse.bbs_mod.graphics.shader.BBSMesh;
+-import org.spongepowered.asm.mixin.Mixin;
+-import org.spongepowered.asm.mixin.Shadow;
+-import org.spongepowered.asm.mixin.injection.At;
+-import org.spongepowered.asm.mixin.injection.Inject;
+-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+-
+-@Mixin(targets = "com.mojang.renderpearl.backend.opengl.GlCommandEncoder", remap = false)
+-public class GlCommandEncoderMixin
+-{
+-    @Shadow
+-    private GlRenderPipeline lastPipeline;
+-
+-    @Inject(method = "setupDraw(Lcom/mojang/renderpearl/backend/opengl/GlRenderPass;)V", at = @At("HEAD"), remap = false)
+-    private void onSetupDraw(CallbackInfo info)
+-    {
+-        if (BBSMesh.hasModelViewOverride())
+-        {
+-            /* Iris refreshes its normal and inverse matrices only when the pipeline binds. */
+-            this.lastPipeline = null;
+-        }
+-    }
+-}
+diff --git a/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/ModelPaintProjection.java b/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/ModelPaintProjection.java
+index 877376d..063b6ba 100644
+--- a/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/ModelPaintProjection.java
++++ b/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/ModelPaintProjection.java
+@@ -5,7 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
+ import mchorse.bbs_mod.client.BBSShaders;
+ import mchorse.bbs_mod.graphics.Framebuffer;
+ import mchorse.bbs_mod.graphics.BBSRenderContext;
+-import mchorse.bbs_mod.graphics.texture.OpenGLTextures;
++import mchorse.bbs_mod.graphics.texture.TextureReadback;
+ import mchorse.bbs_mod.graphics.texture.Texture;
+ import mchorse.bbs_mod.graphics.texture.TextureFilter;
+ import mchorse.bbs_mod.graphics.texture.TextureFormat;
+@@ -18,8 +18,8 @@ import mchorse.bbs_mod.graphics.shader.BBSShader;
+ import org.joml.Vector2i;
+ import org.joml.Matrix4f;
+ import org.lwjgl.system.MemoryStack;
+-import org.lwjgl.system.MemoryUtil;
+ 
++import java.nio.ByteBuffer;
+ import java.nio.FloatBuffer;
+ import java.util.HashMap;
+ import java.util.HashSet;
+@@ -34,7 +34,12 @@ public class ModelPaintProjection
+     private Texture brushMask;
+     private Pixels brushPixels;
+     private final MirrorPreview mirrorPreview = new MirrorPreview();
+-    private FloatBuffer samples;
++    private float[] samples;
++    private int samplesX;
++    private int samplesY;
++    private int samplesW;
++    private int samplesH;
++    private int sampleToken;
+     private final Set<Long> painted = new HashSet<>();
+     private final Set<MirrorStamp> mirrored = new HashSet<>();
+     private final Map<Integer, Float> brushStrengths = new HashMap<>();
+@@ -98,6 +103,53 @@ public class ModelPaintProjection
+         });
+     }
+ 
++    /**
++     * Schedules an asynchronous readback of the pick surface region that corresponds to the
++     * given view space rectangle (all in UI pixels). The samples become available from the
++     * next frame on through {@link #hover(double, double, int, int)} and friends.
++     */
++    public void sample(double x, double y, double width, double height, int viewWidth, int viewHeight)
++    {
++        if (this.surface == null || viewWidth <= 0 || viewHeight <= 0 || width < 1 || height < 1)
++        {
++            return;
++        }
++
++        int x0 = Math.min(this.screenX(x, viewWidth), this.screenX(x + width - 1, viewWidth));
++        int x1 = Math.max(this.screenX(x, viewWidth), this.screenX(x + width - 1, viewWidth));
++        int y0 = Math.min(this.screenY(y, viewHeight), this.screenY(y + height - 1, viewHeight));
++        int y1 = Math.max(this.screenY(y, viewHeight), this.screenY(y + height - 1, viewHeight));
++        int w = x1 - x0 + 1;
++        int h = y1 - y0 + 1;
++
++        if (w < 1 || h < 1 || w > this.width || h > this.height)
++        {
++            return;
++        }
++
++        int token = ++this.sampleToken;
++
++        TextureReadback.read(this.surface.getMainTexture().getTexture(), x0, y0, w, h, (ByteBuffer data) ->
++        {
++            if (token != this.sampleToken)
++            {
++                return;
++            }
++
++            int count = Math.multiplyExact(Math.multiplyExact(w, h), 4);
++            FloatBuffer floats = data.asFloatBuffer();
++            float[] values = new float[count];
++
++            floats.get(values);
++
++            this.samples = values;
++            this.samplesX = x0;
++            this.samplesY = y0;
++            this.samplesW = w;
++            this.samplesH = h;
++        });
++    }
++
+     public Vector2i hover(double x, double y, int viewWidth, int viewHeight)
+     {
+         try (MemoryStack stack = MemoryStack.stackPush())
+@@ -170,12 +222,25 @@ public class ModelPaintProjection
+ 
+     private boolean readPixel(double x, double y, int viewWidth, int viewHeight, FloatBuffer pixel)
+     {
+-        if (this.surface == null || x < 0 || y < 0 || x >= viewWidth || y >= viewHeight)
++        if (this.surface == null || this.samples == null || x < 0 || y < 0 || x >= viewWidth || y >= viewHeight)
+         {
+             return false;
+         }
+ 
+-        OpenGLTextures.readColor(this.surface.getMainTexture().getTexture(), this.screenX(x, viewWidth), this.screenY(y, viewHeight), 1, 1, pixel);
++        int sx = this.screenX(x, viewWidth) - this.samplesX;
++        int sy = this.screenY(y, viewHeight) - this.samplesY;
++
++        if (sx < 0 || sy < 0 || sx >= this.samplesW || sy >= this.samplesH)
++        {
++            return false;
++        }
++
++        int index = (sy * this.samplesW + sx) * 4;
++
++        pixel.put(0, this.samples[index]);
++        pixel.put(1, this.samples[index + 1]);
++        pixel.put(2, this.samples[index + 2]);
++        pixel.put(3, this.samples[index + 3]);
+ 
+         return true;
+     }
+@@ -185,8 +250,13 @@ public class ModelPaintProjection
+         this.previousHit = null;
+     }
+ 
+-    public int paint(UITextureEditor editor, TextureBrush brush, double fromX, double fromY, double toX, double toY, int viewWidth, int viewHeight, BiFunction<Integer, Integer, ModelPaintMirror.Face> faces)
++    public void paint(UITextureEditor editor, TextureBrush brush, double fromX, double fromY, double toX, double toY, int viewWidth, int viewHeight, BiFunction<Integer, Integer, ModelPaintMirror.Face> faces, Consumer<Integer> painted)
+     {
++        if (this.surface == null)
++        {
++            return;
++        }
++
+         int startX = this.screenX(fromX, viewWidth);
+         int startY = this.screenY(fromY, viewHeight);
+         int endX = this.screenX(toX, viewWidth);
+@@ -195,10 +265,35 @@ public class ModelPaintProjection
+         int y = Math.min(startY, endY);
+         int width = Math.abs(endX - startX) + 1;
+         int height = Math.abs(endY - startY) + 1;
++
++        if (width < 1 || height < 1 || width > this.width || height > this.height)
++        {
++            return;
++        }
++
++        /* The pick surface is read back asynchronously; the stroke is painted once the
++         * samples for the rendered frame arrive (on the render thread). */
++        TextureReadback.read(this.surface.getMainTexture().getTexture(), x, y, width, height, (ByteBuffer data) ->
++        {
++            int count = Math.multiplyExact(Math.multiplyExact(width, height), 4);
++            float[] samples = new float[count];
++
++            data.asFloatBuffer().get(samples);
++
++            int lastDrawId = this.paintSamples(editor, brush, samples, startX, startY, endX, endY, x, y, width, height, faces);
++
++            if (painted != null)
++            {
++                painted.accept(lastDrawId);
++            }
++        });
++    }
++
++    private int paintSamples(UITextureEditor editor, TextureBrush brush, float[] samples, int startX, int startY, int endX, int endY, int x, int y, int width, int height, BiFunction<Integer, Integer, ModelPaintMirror.Face> faces)
++    {
+         int steps = Math.max(width, height) - 1;
+         int lastDrawId = 0;
+ 
+-        this.readSurface(x, y, width, height);
+         this.painted.clear();
+         this.mirrored.clear();
+ 
+@@ -208,10 +303,10 @@ public class ModelPaintProjection
+             int px = (int) Math.round(startX + (endX - startX) * t);
+             int py = (int) Math.round(startY + (endY - startY) * t);
+             int index = ((py - y) * width + px - x) * 4;
+-            float u = this.samples.get(index);
+-            float v = this.samples.get(index + 1);
+-            float primitive = this.samples.get(index + 2);
+-            float draw = this.samples.get(index + 3);
++            float u = samples[index];
++            float v = samples[index + 1];
++            float primitive = samples[index + 2];
++            float draw = samples[index + 3];
+             int tx = ProjectedBrush.texturePixel(u, this.textureWidth);
+             int ty = ProjectedBrush.texturePixel(v, this.textureHeight);
+ 
+@@ -305,20 +400,6 @@ public class ModelPaintProjection
+         });
+     }
+ 
+-    private void readSurface(int x, int y, int width, int height)
+-    {
+-        int count = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+-
+-        if (this.samples == null || this.samples.capacity() < count)
+-        {
+-            MemoryUtil.memFree(this.samples);
+-            this.samples = MemoryUtil.memAllocFloat(count);
+-        }
+-
+-        this.samples.clear();
+-        OpenGLTextures.readColor(this.surface.getMainTexture().getTexture(), x, y, width, height, this.samples);
+-    }
+-
+     public void invalidatePreview()
+     {
+         this.previewKey = null;
+@@ -424,8 +505,8 @@ public class ModelPaintProjection
+             this.brushPixels = null;
+         }
+ 
+-        MemoryUtil.memFree(this.samples);
+         this.samples = null;
++        this.sampleToken += 1;
+         this.mirrorPreview.delete();
+         this.painted.clear();
+         this.mirrored.clear();
+diff --git a/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/UIModelPaintRenderer.java b/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/UIModelPaintRenderer.java
+index 62525a9..14b0169 100644
+--- a/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/UIModelPaintRenderer.java
++++ b/src/client/java/mchorse/bbs_mod/ui/dashboard/textures/UIModelPaintRenderer.java
+@@ -54,6 +54,8 @@ public class UIModelPaintRenderer extends UIFormRenderer
+     private Vector2i hover;
+     private float transition;
+     private boolean ready;
++    private double hideX = Double.NaN;
++    private double hideY = Double.NaN;
+ 
+     public UIModelPaintRenderer(UIModelPreviewPanel panel)
+     {
+@@ -90,6 +92,8 @@ public class UIModelPaintRenderer extends UIFormRenderer
+         this.hover = null;
+         this.previous = null;
+         this.lastStrokeEnd = null;
++        this.hideX = Double.NaN;
++        this.hideY = Double.NaN;
+         this.projection.resetStroke();
+     }
+ 
+@@ -149,6 +153,18 @@ public class UIModelPaintRenderer extends UIFormRenderer
+ 
+             this.projection.resize(this.area.w * scale, this.area.h * scale, editor.getWidth(), editor.getHeight());
+             this.projection.pick(this.projectionMatrix, () -> this.drawPass(BBSShaders.getTextureModelPick(), false));
++            this.projection.sample(0, 0, this.area.w, this.area.h, this.area.w, this.area.h);
++
++            if (!Double.isNaN(this.hideX))
++            {
++                double hx = this.hideX;
++                double hy = this.hideY;
++
++                this.hideX = Double.NaN;
++                this.hideY = Double.NaN;
++                this.hidePartAt(hx, hy);
++            }
++
+             this.ready = true;
+             this.hover = this.area.isInside(context) && !this.isDragging() ? this.projection.hover(context.mouseX - this.area.x, context.mouseY - this.area.y, this.area.w, this.area.h) : null;
+ 
+@@ -235,8 +251,9 @@ public class UIModelPaintRenderer extends UIFormRenderer
+ 
+         double fromX = this.previous == null ? x : this.previous.x;
+         double fromY = this.previous == null ? y : this.previous.y;
+-        int drawId = this.projection.paint(this.strokeEditor, this.strokeBrush, fromX, fromY, x, y, this.area.w, this.area.h, this.panel.painter.isMirrorEnabled() ? this::getMirroredFace : null);
+-        this.recordPaintedPart(drawId);
++
++        /* The stroke is applied once the pick surface readback arrives on the render thread */
++        this.projection.paint(this.strokeEditor, this.strokeBrush, fromX, fromY, x, y, this.area.w, this.area.h, this.panel.painter.isMirrorEnabled() ? this::getMirroredFace : null, this::recordPaintedPart);
+         this.previous = new Vector2d(x, y);
+     }
+ 
+@@ -256,8 +273,16 @@ public class UIModelPaintRenderer extends UIFormRenderer
+ 
+         this.panel.updateTexture();
+         this.projection.pick(this.projectionMatrix, () -> this.drawPass(BBSShaders.getTextureModelPick(), false));
++        this.projection.sample(0, 0, this.area.w, this.area.h, this.area.w, this.area.h);
++
++        /* The pick readback arrives next frame; hide the part then */
++        this.hideX = context.mouseX - this.area.x;
++        this.hideY = context.mouseY - this.area.y;
++    }
+ 
+-        int drawId = this.projection.getDrawId(context.mouseX - this.area.x, context.mouseY - this.area.y, this.area.w, this.area.h);
++    private void hidePartAt(double x, double y)
++    {
++        int drawId = this.projection.getDrawId(x, y, this.area.w, this.area.h);
+ 
+         if (drawId > 0 && drawId <= this.pickedParts.size() && this.pickedParts.get(drawId - 1) instanceof ModelCube cube)
+         {
+diff --git a/src/client/java/mchorse/bbs_mod/ui/framework/elements/input/UITexturePicker.java b/src/client/java/mchorse/bbs_mod/ui/framework/elements/input/UITexturePicker.java
+index 190d498..6714226 100644
+--- a/src/client/java/mchorse/bbs_mod/ui/framework/elements/input/UITexturePicker.java
++++ b/src/client/java/mchorse/bbs_mod/ui/framework/elements/input/UITexturePicker.java
+@@ -782,14 +782,12 @@ public class UITexturePicker extends UIElement implements IImportPathProvider, I
+ 
+         if (texture.getParent() == null)
+         {
+-            texture.bind();
+             texture.setFilterMipmap(linear, mipmap);
+         }
+         else
+         {
+             for (Texture frame : texture.getParent().textures)
+             {
+-                frame.bind();
+                 frame.setFilterMipmap(linear, mipmap);
+             }
+         }
+diff --git a/src/client/java/mchorse/bbs_mod/ui/utils/StencilFormFramebuffer.java b/src/client/java/mchorse/bbs_mod/ui/utils/StencilFormFramebuffer.java
+index 2e203a4..1dda4cf 100644
+--- a/src/client/java/mchorse/bbs_mod/ui/utils/StencilFormFramebuffer.java
++++ b/src/client/java/mchorse/bbs_mod/ui/utils/StencilFormFramebuffer.java
+@@ -4,7 +4,7 @@ import mchorse.bbs_mod.client.BBSRendering;
+ import com.mojang.blaze3d.systems.RenderSystem;
+ import mchorse.bbs_mod.BBSModClient;
+ import mchorse.bbs_mod.graphics.BBSRenderContext;
+-import mchorse.bbs_mod.graphics.texture.OpenGLTextures;
++import mchorse.bbs_mod.graphics.texture.TextureReadback;
+ import net.minecraft.client.gui.navigation.ScreenRectangle;
+ import org.joml.Matrix4f;
+ import mchorse.bbs_mod.forms.forms.Form;
+@@ -26,6 +26,7 @@ public class StencilFormFramebuffer
+     private Framebuffer framebuffer;
+ 
+     private int index;
++    private int pickToken;
+     private Map<Integer, Pair<Form, String>> indexMap = new HashMap<>();
+ 
+     public Framebuffer getFramebuffer()
+@@ -182,6 +183,7 @@ public class StencilFormFramebuffer
+     public void pick(int x, int y)
+     {
+         Texture texture = this.framebuffer.getMainTexture();
++        int token = ++this.pickToken;
+ 
+         if (x < 0 || y < 0 || x >= texture.width || y >= texture.height)
+         {
+@@ -190,9 +192,22 @@ public class StencilFormFramebuffer
+             return;
+         }
+ 
+-        int color = OpenGLTextures.readColor(texture.getTexture(), x, y);
++        /* The color readback is asynchronous (the pass is recorded, the result arrives a
++         * frame or two later on the render thread), so the newest request wins. */
++        TextureReadback.read(texture.getTexture(), x, y, 1, 1, (data) ->
++        {
++            if (token != this.pickToken)
++            {
++                return;
++            }
+ 
+-        this.index = color >>> 24 == 255 ? (color >> 16 & 255) | (color & 0xFF00) | (color & 255) << 16 : 0;
++            int r = data.get(0) & 255;
++            int g = data.get(1) & 255;
++            int b = data.get(2) & 255;
++            int a = data.get(3) & 255;
++
++            this.index = a == 255 ? r | (g << 8) | (b << 16) : 0;
++        });
+     }
+ 
+     public void unbind(StencilMap map)
+@@ -209,6 +224,7 @@ public class StencilFormFramebuffer
+ 
+     public void clearPicking()
+     {
++        this.pickToken += 1;
+         this.index = 0;
+         this.indexMap.clear();
+     }
+diff --git a/src/client/java/mchorse/bbs_mod/utils/ScreenshotRecorder.java b/src/client/java/mchorse/bbs_mod/utils/ScreenshotRecorder.java
+index 25f708b..bbdd7b5 100644
+--- a/src/client/java/mchorse/bbs_mod/utils/ScreenshotRecorder.java
++++ b/src/client/java/mchorse/bbs_mod/utils/ScreenshotRecorder.java
+@@ -1,10 +1,11 @@
+ package mchorse.bbs_mod.utils;
+ 
+-import mchorse.bbs_mod.graphics.texture.OpenGLTextures;
++import com.mojang.renderpearl.api.GpuFormat;
++import com.mojang.renderpearl.api.textures.GpuTexture;
+ import mchorse.bbs_mod.graphics.texture.Texture;
++import mchorse.bbs_mod.graphics.texture.TextureReadback;
+ import mchorse.bbs_mod.ui.utils.UIUtils;
+ import mchorse.bbs_mod.utils.resources.Pixels;
+-import org.lwjgl.system.MemoryUtil;
+ 
+ import java.awt.*;
+ import java.awt.datatransfer.Clipboard;
+@@ -15,7 +16,8 @@ import java.awt.datatransfer.UnsupportedFlavorException;
+ import java.awt.image.BufferedImage;
+ import java.io.File;
+ import java.io.IOException;
+-import java.nio.FloatBuffer;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
+ 
+ public class ScreenshotRecorder
+ {
+@@ -38,38 +40,86 @@ public class ScreenshotRecorder
+     {
+         int width = texture.width;
+         int height = texture.height;
+-        FloatBuffer pixelData = MemoryUtil.memAllocFloat(Math.multiplyExact(Math.multiplyExact(width, height), 4));
+ 
+-        try
++        if (!texture.isValid() || width < 1 || height < 1)
+         {
+-            OpenGLTextures.readColor(texture.getTexture(), 0, 0, width, height, pixelData);
+-            this.saveScreenshot(pixelData, output, width, height);
++            return;
+         }
+-        finally
+-        {
+-            MemoryUtil.memFree(pixelData);
+-        }
+-    }
+ 
+-    private void saveScreenshot(FloatBuffer pixelData, File output, int width, int height)
+-    {
+-        /* Pixel data must be converted first from floats to 32 bit hex */
+-        int[] pixels = new int[width * height];
++        GpuTexture gpuTexture = texture.getTexture();
++        GpuFormat format = gpuTexture.getFormat();
+ 
+-        for (int y = 0; y < height; ++y)
++        TextureReadback.read(gpuTexture, 0, 0, width, height, (ByteBuffer data) ->
+         {
+-            for (int x = 0; x < width; ++x)
++            int[] pixels = new int[width * height];
++
++            if (format == GpuFormat.RGBA32_FLOAT)
++            {
++                data = data.order(ByteOrder.LITTLE_ENDIAN);
++                for (int y = 0; y < height; ++y)
++                {
++                    for (int x = 0; x < width; ++x)
++                    {
++                        float r = data.getFloat() * 255;
++                        float g = data.getFloat() * 255;
++                        float b = data.getFloat() * 255;
++                        float a = data.getFloat() * 255;
++                        int i = ((height - 1) - y) * width + x;
++
++                        pixels[i] = (clamp(a) << 24) | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
++                    }
++                }
++            }
++            else if (format == GpuFormat.RGBA16_FLOAT)
+             {
+-                float r = pixelData.get() * 255;
+-                float g = pixelData.get() * 255;
+-                float b = pixelData.get() * 255;
+-                float a = pixelData.get() * 255;
+-                int i = ((height - 1) - y) * width + x;
++                data = data.order(ByteOrder.LITTLE_ENDIAN);
++                for (int y = 0; y < height; ++y)
++                {
++                    for (int x = 0; x < width; ++x)
++                    {
++                        int r = clamp(Float.float16ToFloat(data.getShort()) * 255);
++                        int g = clamp(Float.float16ToFloat(data.getShort()) * 255);
++                        int b = clamp(Float.float16ToFloat(data.getShort()) * 255);
++                        int a = clamp(Float.float16ToFloat(data.getShort()) * 255);
++                        int i = ((height - 1) - y) * width + x;
++
++                        pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
++                    }
++                }
++            }
++            else
++            {
++                /* 8 bit UNORM formats: RGBA or RGB */
++                int components = format.componentCount();
+ 
+-                pixels[i] = ((int) a << 24) + ((int) r << 16) + ((int) g << 8) + (int) b;
++                for (int y = 0; y < height; ++y)
++                {
++                    for (int x = 0; x < width; ++x)
++                    {
++                        int r = data.get() & 255;
++                        int g = data.get() & 255;
++                        int b = data.get() & 255;
++                        int a = components >= 4 ? data.get() & 255 : 255;
++                        int i = ((height - 1) - y) * width + x;
++
++                        pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
++                    }
++                }
+             }
+-        }
+ 
++            this.saveScreenshot(pixels, output, width, height);
++        });
++    }
++
++    private static int clamp(float value)
++    {
++        int i = Math.round(value);
++
++        return i < 0 ? 0 : (i > 255 ? 255 : i);
++    }
++
++    private void saveScreenshot(int[] pixels, File output, int width, int height)
++    {
+         ScreenshotRunner runner = new ScreenshotRunner(width, height, pixels, output);
+ 
+         new Thread(runner).start();
+diff --git a/src/client/java/mchorse/bbs_mod/utils/VideoRecorder.java b/src/client/java/mchorse/bbs_mod/utils/VideoRecorder.java
+index 867315a..595f23a 100644
+--- a/src/client/java/mchorse/bbs_mod/utils/VideoRecorder.java
++++ b/src/client/java/mchorse/bbs_mod/utils/VideoRecorder.java
+@@ -1,17 +1,17 @@
+ package mchorse.bbs_mod.utils;
+ 
++import com.mojang.blaze3d.systems.RenderSystem;
++import com.mojang.renderpearl.api.buffers.GpuBuffer;
++import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
++import com.mojang.renderpearl.api.textures.GpuTexture;
+ import mchorse.bbs_mod.BBSMod;
+ import mchorse.bbs_mod.BBSSettings;
+ import mchorse.bbs_mod.client.BBSRendering;
+-import mchorse.bbs_mod.graphics.texture.OpenGLTextures;
+ import mchorse.bbs_mod.graphics.texture.Texture;
+-import com.mojang.renderpearl.backend.opengl.GlStateManager;
+ import mchorse.bbs_mod.ui.utils.UIUtils;
+ import net.minecraft.client.Minecraft;
+ import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+ import net.minecraft.sounds.SoundEvents;
+-import org.lwjgl.opengl.GL11;
+-import org.lwjgl.opengl.GL30;
+ import org.lwjgl.system.MemoryUtil;
+ import sun.misc.Unsafe;
+ 
+@@ -52,9 +52,10 @@ public class VideoRecorder
+      */
+     public volatile int serverReadyTicks;
+ 
+-    private int[] pbos;
+-    private int pboIndex;
+-    private int pendingPbo = -1;
++    /* Asynchronous frame readbacks that haven't returned yet */
++    private int pendingFrames;
++    private boolean finishWhenDrained;
++    private boolean finishProcessOnDrain;
+ 
+     public boolean isRecording()
+     {
+@@ -77,7 +78,9 @@ public class VideoRecorder
+         this.texture = texture;
+         this.width = width;
+         this.height = height;
+-        this.pendingPbo = -1;
++        this.pendingFrames = 0;
++        this.finishWhenDrained = false;
++        this.finishProcessOnDrain = false;
+         this.serverTicks = this.lastServerTicks = this.serverReadyTicks = 0;
+ 
+         try
+@@ -149,33 +152,6 @@ public class VideoRecorder
+ 
+             this.buffer = MemoryUtil.memAlloc(size);
+ 
+-            if (OS.CURRENT == OS.MACOS)
+-            {
+-                this.pbos = null;
+-            }
+-            else
+-            {
+-                this.pbos = new int[2];
+-                this.pboIndex = 0;
+-
+-                int previous = GL11.glGetInteger(GL30.GL_PIXEL_PACK_BUFFER_BINDING);
+-
+-                try
+-                {
+-                    for (int i = 0; i < this.pbos.length; i++)
+-                    {
+-                        this.pbos[i] = GL30.glGenBuffers();
+-
+-                        GlStateManager._glBindBuffer(GL30.GL_PIXEL_PACK_BUFFER, this.pbos[i]);
+-                        GL30.glBufferData(GL30.GL_PIXEL_PACK_BUFFER, size, GL30.GL_STREAM_READ);
+-                    }
+-                }
+-                finally
+-                {
+-                    GlStateManager._glBindBuffer(GL30.GL_PIXEL_PACK_BUFFER, previous);
+-                }
+-            }
+-
+             /*
+              * Java wraps the process output stream into a BufferedOutputStream,
+              *
+@@ -208,7 +184,8 @@ public class VideoRecorder
+         }
+         catch (IOException | RuntimeException e)
+         {
+-            this.releaseResources(false);
++            this.recording = false;
++            this.cleanup(false);
+ 
+             throw e;
+         }
+@@ -216,13 +193,51 @@ public class VideoRecorder
+ 
+     public void stopRecording()
+     {
+-        if (!this.recording)
++        boolean hadSession = this.recording || this.finishWhenDrained || this.pendingFrames > 0;
++
++        this.recording = false;
++        this.serverTicks = this.lastServerTicks = this.serverReadyTicks = 0;
++
++        if (!hadSession)
+         {
++            if (this.process != null || this.channel != null)
++            {
++                this.cleanup(true);
++            }
++
+             return;
+         }
+ 
+-        this.releaseResources(true);
++        if (this.pendingFrames > 0)
++        {
++            /* Frames still being read back from the GPU keep writing into the channel, so
++             * the pipe and the CPU buffer are only torn down once the last callback ran. */
++            this.finishWhenDrained = true;
++            this.finishProcessOnDrain = true;
+ 
++            return;
++        }
++
++        this.cleanup(true);
++        this.playFinishedEffects();
++    }
++
++    private void drainFinished()
++    {
++        boolean finish = this.finishProcessOnDrain;
++
++        this.finishWhenDrained = false;
++        this.finishProcessOnDrain = false;
++        this.cleanup(finish);
++
++        if (finish)
++        {
++            this.playFinishedEffects();
++        }
++    }
++
++    private void playFinishedEffects()
++    {
+         if (BBSSettings.videoPlaySoundAfterExport.get())
+         {
+             Minecraft.getInstance().getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.BELL_BLOCK, 1F));
+@@ -235,34 +250,9 @@ public class VideoRecorder
+         }
+     }
+ 
+-    private void releaseResources(boolean finish)
++    private void cleanup(boolean finish)
+     {
+-        this.recording = false;
+         this.serverTicks = this.lastServerTicks = this.serverReadyTicks = 0;
+-
+-        if (finish && this.pendingPbo >= 0)
+-        {
+-            try
+-            {
+-                this.writePbo(this.pendingPbo);
+-            }
+-            catch (IOException | RuntimeException e)
+-            {
+-                e.printStackTrace();
+-            }
+-        }
+-
+-        this.pendingPbo = -1;
+-
+-        if (this.pbos != null)
+-        {
+-            for (int pbo : this.pbos)
+-            {
+-                GL30.glDeleteBuffers(pbo);
+-            }
+-        }
+-
+-        this.pbos = null;
+         this.texture = null;
+ 
+         if (this.buffer != null)
+@@ -288,6 +278,18 @@ public class VideoRecorder
+             this.channel = null;
+         }
+ 
++        try
++        {
++            if (finish && this.process != null)
++            {
++                this.process.getOutputStream().close();
++            }
++        }
++        catch (IOException ex)
++        {
++            ex.printStackTrace();
++        }
++
+         try
+         {
+             if (finish && this.process != null)
+@@ -323,81 +325,98 @@ public class VideoRecorder
+ 
+         try
+         {
++            if (this.texture == null || !this.texture.isValid())
++            {
++                return;
++            }
++
+             if (this.texture.width != this.width || this.texture.height != this.height)
+             {
+                 throw new IllegalStateException("Capture dimensions changed while recording");
+             }
+ 
+-            if (OS.CURRENT == OS.MACOS)
++            int size = Math.multiplyExact(Math.multiplyExact(this.width, this.height), 4);
++            GpuTexture gpuTexture = this.texture.getTexture();
++            GpuBuffer readback = RenderSystem.getDevice().createBuffer(() -> "BBS video frame", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, size);
++
++            this.pendingFrames += 1;
++
++            try
+             {
+-                this.recordFrameDirect();
++                RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(gpuTexture, readback, 0L, () ->
++                {
++                    try
++                    {
++                        this.writeFrame(readback);
++                    }
++                    catch (IOException | RuntimeException e)
++                    {
++                        e.printStackTrace();
++                        this.recording = false;
++                        this.finishWhenDrained = true;
++                        this.finishProcessOnDrain = true;
++                    }
++                    finally
++                    {
++                        readback.close();
++                        this.pendingFrames -= 1;
++
++                        if (this.pendingFrames == 0 && this.finishWhenDrained)
++                        {
++                            this.drainFinished();
++                        }
++                    }
++                }, 0);
+             }
+-            else
++            catch (RuntimeException | Error e)
+             {
+-                this.recordFramePBO();
++                this.pendingFrames -= 1;
++                readback.close();
++
++                throw e;
+             }
+ 
+             this.counter += 1;
+         }
+-        catch (IOException | RuntimeException e)
++        catch (RuntimeException e)
+         {
+             e.printStackTrace();
+             this.stopRecording();
+         }
+     }
+ 
+-    private void recordFramePBO() throws IOException
++    private void writeFrame(GpuBuffer readback) throws IOException
+     {
+-        int pbo = this.pbos[this.pboIndex];
+-
+-        OpenGLTextures.readBGR(this.texture.getTexture(), pbo, null);
+-
+-        if (this.pendingPbo >= 0)
++        if (this.channel == null || this.buffer == null)
+         {
+-            int previous = this.pendingPbo;
+-
+-            this.pendingPbo = -1;
+-            this.writePbo(previous);
++            return;
+         }
+ 
+-        this.pendingPbo = pbo;
+-        this.pboIndex = (this.pboIndex + 1) % this.pbos.length;
+-    }
+-
+-    private void writePbo(int pbo) throws IOException
+-    {
+-        int previous = GL11.glGetInteger(GL30.GL_PIXEL_PACK_BUFFER_BINDING);
++        this.buffer.clear();
+ 
+-        try
++        try (GpuBufferSlice.MappedView view = readback.map(true, false))
+         {
+-            GlStateManager._glBindBuffer(GL30.GL_PIXEL_PACK_BUFFER, pbo);
++            ByteBuffer source = view.data();
+ 
+-            ByteBuffer mapped = GL30.glMapBuffer(GL30.GL_PIXEL_PACK_BUFFER, GL30.GL_READ_ONLY);
++            source.position(0);
++            source.limit(this.width * this.height * 4);
+ 
+-            if (mapped == null)
++            /* RGBA rows (bottom-up, like the old GL_BGR readback) are converted to BGR for ffmpeg */
++            while (source.hasRemaining())
+             {
+-                throw new IOException("Unable to read video frame from the GPU");
+-            }
++                byte r = source.get();
++                byte g = source.get();
++                byte b = source.get();
+ 
+-            try
+-            {
+-                this.writeFrame(mapped);
+-            }
+-            finally
+-            {
+-                GL30.glUnmapBuffer(GL30.GL_PIXEL_PACK_BUFFER);
++                source.get();
++
++                this.buffer.put(b);
++                this.buffer.put(g);
++                this.buffer.put(r);
+             }
+         }
+-        finally
+-        {
+-            GlStateManager._glBindBuffer(GL30.GL_PIXEL_PACK_BUFFER, previous);
+-        }
+-    }
+ 
+-    private void recordFrameDirect() throws IOException
+-    {
+-        this.buffer.clear();
+-        OpenGLTextures.readBGR(this.texture.getTexture(), 0, this.buffer);
++        this.buffer.flip();
+         this.writeFrame(this.buffer);
+     }
+ 
+diff --git a/src/client/resources/bbs.client.mixins.json b/src/client/resources/bbs.client.mixins.json
+index b373848..808cc4b 100644
+--- a/src/client/resources/bbs.client.mixins.json
++++ b/src/client/resources/bbs.client.mixins.json
+@@ -52,7 +52,6 @@
+         "ClientPlayerEntityAccessor",
+         "iris.IrisRenderingPipelineAccessor",
+         "iris.IrisRenderTargetsMixin",
+-        "iris.GlCommandEncoderMixin",
+         "iris.CustomUniformsBuilderMixin",
+         "iris.CustomUniformsAccessor",
+         "iris.JcppProcessorMixin",
+diff --git a/src/main/resources/bbs.accesswidener b/src/main/resources/bbs.accesswidener
+index 5f6ff72..8b38aba 100644
+--- a/src/main/resources/bbs.accesswidener
++++ b/src/main/resources/bbs.accesswidener
+@@ -1,7 +1 @@
+ accessWidener v2 official
+-
+-accessible field com/mojang/blaze3d/systems/RenderSystem shaderLightDirections Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;
+-
+-accessible field com/mojang/renderpearl/backend/opengl/GlStateManager TEXTURES [Lcom/mojang/renderpearl/backend/opengl/GlStateManager$TextureState;
+-accessible field com/mojang/renderpearl/backend/opengl/GlStateManager activeTexture I
+-accessible class com/mojang/renderpearl/backend/opengl/GlStateManager$TextureState

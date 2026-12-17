@@ -39,6 +39,9 @@ jobs:
       - name: Apply Iris 1.12.3 / Sodium 0.9.4 compatibility patch
         run: git -C bbs2 apply --verbose "$GITHUB_WORKSPACE/self/patches/bbs2-iris-1.12.3-sodium-0.9.4.patch"
 
+      - name: Apply renderpearl / Vulkan-first rendering rewrite patch
+        run: git -C bbs2 apply --verbose "$GITHUB_WORKSPACE/self/patches/bbs2-renderpearl-vulkan-first.patch"
+
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
