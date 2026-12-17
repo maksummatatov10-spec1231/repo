@@ -32,11 +32,11 @@ FABRIC_API_URL = (
     "0.161.0+26.3/fabric-api-0.161.0+26.3.jar"
 )
 IRIS_URL = (
-    "https://api.modrinth.com/maven/maven.modrinth/iris/"
+    "https://api.modrinth.com/maven/maven/modrinth/iris/"
     "1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar"
 )
 SODIUM_URL = (
-    "https://api.modrinth.com/maven/maven.modrinth/sodium/"
+    "https://api.modrinth.com/maven/maven/modrinth/sodium/"
     "mc26.3-0.9.4-fabric/sodium-mc26.3-0.9.4-fabric.jar"
 )
 VERSION_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
