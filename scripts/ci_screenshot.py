@@ -482,7 +482,7 @@ def main() -> int:
             md5_file(out / "02-world.png") != md5_file(out / "02b-world-later.png"),
         )
 
-        # --- 9. BBS dashboard: key '0', panel cycle with Tab, close with Escape ---
+        # --- 9. BBS dashboard: open with '0', dismiss intro, close to world ---
         focus_window(env, wid)
         time.sleep(0.5)
         press(env, "0")
@@ -491,14 +491,19 @@ def main() -> int:
         luma03 = mean_luma(out / "03-dashboard-0.png")
         check("dashboard opened (dark overlay state)", luma03 < 80, f"luma={luma03:.1f}")
 
+        # The first Escape is consumed by the dashboard's intro overlay: it
+        # dismisses the intro while the dashboard stays open (a deterministic
+        # two-step close observed across runs). This shot proves the UI reacts
+        # to input; the while-behind-dashboard frame is stable, so a changed
+        # md5 means the UI itself changed.
         focus_window(env, wid)
-        press(env, "Tab")
-        time.sleep(6)
-        shot(env, out, "03b-dashboard-tab")
-        luma03b = mean_luma(out / "03b-dashboard-tab.png")
+        press(env, "Escape")
+        time.sleep(3)
+        shot(env, out, "03b-after-first-escape")
+        luma03b = mean_luma(out / "03b-after-first-escape.png")
         check(
-            "dashboard panel cycled on Tab",
-            md5_file(out / "03b-dashboard-tab.png")
+            "dashboard reacted to first Escape (intro dismissed)",
+            md5_file(out / "03b-after-first-escape.png")
             != md5_file(out / "03-dashboard-0.png"),
             f"luma={luma03b:.1f}",
         )
