@@ -1,0 +1,22 @@
+== ci_screenshot start 2026-12-17 06:36:11 ==
+args: md=/home/runner/work/_temp/mc server=/home/runner/work/_temp/server jar=/home/runner/work/repo/repo/dist/bbs-2.6-26.3.jar out=/home/runner/work/repo/repo/screenshots-out
+python=3.12.16 java=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/25.0.5-2/x64/bin/java
+== installing Minecraft + Fabric ==
+fabric version ready: fabric-loader-0.19.5-26.3
+== installing mods ==
+downloading https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/0.161.0+26.3/fabric-api-0.161.0+26.3.jar -> /home/runner/work/_temp/mc/mods/fabric-api.jar (attempt 1)
+  done (2620967 bytes)
+downloading https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar -> /home/runner/work/_temp/mc/mods/iris.jar (attempt 1)
+  failed: 404 Client Error: Not Found for url: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar
+downloading https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar -> /home/runner/work/_temp/mc/mods/iris.jar (attempt 2)
+  failed: 404 Client Error: Not Found for url: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar
+downloading https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar -> /home/runner/work/_temp/mc/mods/iris.jar (attempt 3)
+  failed: 404 Client Error: Not Found for url: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar
+ERROR: download failed: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar: 404 Client Error: Not Found for url: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar
+Traceback (most recent call last):
+  File "/home/runner/work/repo/repo/scripts/ci_screenshot.py", line 231, in main
+    download(url, mods_dir / name)
+  File "/home/runner/work/repo/repo/scripts/ci_screenshot.py", line 85, in download
+    raise RuntimeError(f"download failed: {url}: {last}")
+RuntimeError: download failed: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar: 404 Client Error: Not Found for url: https://api.modrinth.com/maven/maven.modrinth/iris/1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar
+
