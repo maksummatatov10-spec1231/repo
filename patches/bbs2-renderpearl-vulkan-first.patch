@@ -1,5 +1,5 @@
 diff --git a/src/client/java/mchorse/bbs_mod/BBSModClient.java b/src/client/java/mchorse/bbs_mod/BBSModClient.java
-index ede783f..7027a8f 100644
+index ede783f..bb48714 100644
 --- a/src/client/java/mchorse/bbs_mod/BBSModClient.java
 +++ b/src/client/java/mchorse/bbs_mod/BBSModClient.java
 @@ -1,6 +1,7 @@
@@ -42,7 +42,7 @@ index ede783f..7027a8f 100644
              CoreShaderOpacity.reloadIfRequested(client);
              videos.update();
              fonts.update();
-@@ -738,6 +749,24 @@ public class BBSModClient implements ClientModInitializer
+@@ -738,6 +749,26 @@ public class BBSModClient implements ClientModInitializer
          }
      }
  
@@ -55,12 +55,14 @@ index ede783f..7027a8f 100644
 +    {
 +        String backend = RenderSystem.getDevice().getDeviceInfo().backendName();
 +
++        LOGGER.info("BBS 2: graphics backend is {}", backend);
++
 +        if ("Vulkan".equalsIgnoreCase(backend))
 +        {
 +            return;
 +        }
 +
-+        LOGGER.warn("BBS 2: graphics backend is \"{}\" - BBS rendering is Vulkan-first and is not validated on this backend. Switch to Vulkan in the video settings if BBS visuals look wrong.", backend);
++        LOGGER.warn("BBS 2: rendering is Vulkan-first and is not validated on this backend. Switch to Vulkan in the video settings if BBS visuals look wrong.");
 +        client.showDebugChat(Component.literal("BBS 2: Vulkan graphics backend recommended (current: " + backend + ")"));
 +    }
 +

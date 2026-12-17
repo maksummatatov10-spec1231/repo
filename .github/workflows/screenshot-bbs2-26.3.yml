@@ -1,0 +1,91 @@
+name: Screenshot BBS 2 (MC 26.3)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshot-bbs2-26.3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify built jar is present
+        run: |
+          ls -la dist
+          test -f dist/bbs-2.6-26.3.jar
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xdotool imagemagick mesa-utils \
+            libgl1-mesa-dri libglx-mesa0 pulseaudio
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install minecraft-launcher-lib
+        run: python3 -m pip install --disable-pip-version-check minecraft-launcher-lib
+
+      - name: Run Minecraft and capture screenshots
+        run: |
+          python3 scripts/ci_screenshot.py \
+            --minecraft-dir "$RUNNER_TEMP/mc" \
+            --server-dir "$RUNNER_TEMP/server" \
+            --bbs-jar dist/bbs-2.6-26.3.jar \
+            --output screenshots-out
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bbs-screenshots
+          path: screenshots-out/
+          if-no-files-found: warn
+
+      - name: Commit screenshots to branch
+        if: always()
+        run: |
+          if [ ! -d screenshots-out ] || ! ls screenshots-out/*.png >/dev/null 2>&1; then
+            echo "No screenshots to commit"
+            exit 0
+          fi
+          dest="screenshots/run-${{ github.run_number }}"
+          mkdir -p "$dest"
+          cp -f screenshots-out/*.png "$dest/"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshots
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "Add BBS 2 CI screenshots (run ${{ github.run_number }})"
+          for i in 1 2 3 4 5; do
+            if git pull --rebase origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}"; then
+              exit 0
+            fi
+            echo "push failed, retrying ($i)..."
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 5
+          done
+          exit 1

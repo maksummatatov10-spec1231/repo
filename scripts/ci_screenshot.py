@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""
+CI screenshot harness for BBS 2 (Minecraft 26.3).
+
+Installs Fabric + BBS into a scratch Minecraft directory, boots a vanilla
+dedicated server to generate a world, joins it from the client under Xvfb
+(software GL / llvmpipe) and captures PNG screenshots of the running game.
+
+Exit code 0 only if an in-world screenshot was taken while the client was
+still alive; screenshots and logs are always left in --output.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import requests
+
+MC_VERSION = "26.3"
+LOADER_VERSION = "0.19.5"
+FABRIC_VERSION_ID = f"fabric-loader-{LOADER_VERSION}-{MC_VERSION}"
+
+FABRIC_API_URL = (
+    "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/"
+    "0.161.0+26.3/fabric-api-0.161.0+26.3.jar"
+)
+IRIS_URL = (
+    "https://api.modrinth.com/maven/maven.modrinth/iris/"
+    "1.12.3+26.3-fabric/iris-1.12.3+26.3-fabric.jar"
+)
+SODIUM_URL = (
+    "https://api.modrinth.com/maven/maven.modrinth/sodium/"
+    "mc26.3-0.9.4-fabric/sodium-mc26.3-0.9.4-fabric.jar"
+)
+VERSION_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+
+DISPLAY_NUM = ":99"
+SCREEN = "1280x720x24"
+SERVER_PORT = 25565
+
+WINDOW_TIMEOUT = 240
+GATE_TIMEOUT = 300
+LOGIN_TIMEOUT = 600
+SERVER_READY_TIMEOUT = 300
+PROGRESS_EVERY = 15
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def download(url: str, dest: Path, retries: int = 3) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    last: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            log(f"downloading {url} -> {dest} (attempt {attempt})")
+            resp = requests.get(url, timeout=120, stream=True)
+            resp.raise_for_status()
+            with open(dest, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1 << 20):
+                    f.write(chunk)
+            log(f"  done ({dest.stat().st_size} bytes)")
+            return
+        except Exception as e:  # noqa: BLE001
+            last = e
+            log(f"  failed: {e}")
+            time.sleep(3 * attempt)
+    raise RuntimeError(f"download failed: {url}: {last}")
+
+
+def read_if_exists(path: Path) -> str:
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def file_contains(path: Path, needle: str) -> bool:
+    return needle in read_if_exists(path)
+
+
+def wait_for(desc: str, timeout: float, probe, abort=None, interval: float = 2.0):
+    """Poll probe() until truthy. abort() returns an error string to fail fast."""
+    deadline = time.time() + timeout
+    next_progress = time.time() + PROGRESS_EVERY
+    while True:
+        if abort is not None:
+            err = abort()
+            if err:
+                raise RuntimeError(err)
+        result = probe()
+        if result:
+            log(f"OK: {desc}")
+            return result
+        now = time.time()
+        if now >= deadline:
+            raise TimeoutError(f"timed out after {int(timeout)}s waiting for: {desc}")
+        if now >= next_progress:
+            log(f"  still waiting for {desc} ({int(deadline - now)}s left)...")
+            next_progress = now + PROGRESS_EVERY
+        time.sleep(interval)
+
+
+def xdo(env, *args):
+    return subprocess.run(
+        ["xdotool", *args], env=env, capture_output=True, text=True
+    )
+
+
+def find_window(env):
+    proc = xdo(env, "search", "--name", "Minecraft")
+    ids = proc.stdout.split()
+    return ids[0] if ids else None
+
+
+def focus_window(env, wid) -> None:
+    xdo(env, "windowfocus", "--sync", wid)
+
+
+def press(env, keysym: str) -> None:
+    log(f"key press: {keysym}")
+    xdo(env, "key", "--clearmodifiers", keysym)
+
+
+def shot(env, out: Path, name: str):
+    path = out / f"{name}.png"
+    proc = subprocess.run(
+        ["import", "-display", DISPLAY_NUM, "-window", "root", str(path)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    ok = proc.returncode == 0 and path.exists()
+    log(f"shot {name}: {'ok' if ok else 'FAILED ' + proc.stderr.strip()}")
+    return path if ok else None
+
+
+def stop_process(proc, name: str, timeout: int = 15) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    log(f"stopping {name} (pid {proc.pid})")
+    proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            log(f"  {name} did not die")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--minecraft-dir", required=True)
+    ap.add_argument("--server-dir", required=True)
+    ap.add_argument("--bbs-jar", required=True)
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args()
+
+    md = Path(args.minecraft_dir).resolve()
+    server_dir = Path(args.server_dir).resolve()
+    bbs_jar = Path(args.bbs_jar).resolve()
+    out = Path(args.output).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    java = shutil.which("java")
+    if not java:
+        log("FATAL: java not found on PATH")
+        return 1
+    if not bbs_jar.is_file():
+        log(f"FATAL: BBS jar not found: {bbs_jar}")
+        return 1
+
+    md.mkdir(parents=True, exist_ok=True)
+    server_dir.mkdir(parents=True, exist_ok=True)
+
+    import minecraft_launcher_lib.command as mll_command
+    import minecraft_launcher_lib.fabric as mll_fabric
+
+    client_proc = None
+    server_proc = None
+    xvfb_proc = None
+    server_log_path = server_dir / "server.log"
+    server_log_f = None
+    exit_code = 1
+
+    try:
+        # --- 1. Fabric client install (installs vanilla + assets + natives too) ---
+        log("== installing Minecraft + Fabric ==")
+        mll_fabric.install_fabric(
+            MC_VERSION, str(md), loader_version=LOADER_VERSION, java=java
+        )
+        version_dir = md / "versions" / FABRIC_VERSION_ID
+        if not version_dir.is_dir():
+            raise RuntimeError(f"fabric version dir missing: {version_dir}")
+        log(f"fabric version ready: {FABRIC_VERSION_ID}")
+
+        # --- 2. mods ---
+        log("== installing mods ==")
+        mods_dir = md / "mods"
+        mods_dir.mkdir(exist_ok=True)
+        for name, url in (
+            ("fabric-api.jar", FABRIC_API_URL),
+            ("iris.jar", IRIS_URL),
+            ("sodium.jar", SODIUM_URL),
+        ):
+            download(url, mods_dir / name)
+        shutil.copyfile(bbs_jar, mods_dir / "bbs.jar")
+        log("mods: " + ", ".join(sorted(p.name for p in mods_dir.glob("*.jar"))))
+
+        # --- 3. dedicated server: generate world, keep it running for the client ---
+        log("== starting dedicated server ==")
+        manifest = requests.get(VERSION_MANIFEST_URL, timeout=60).json()
+        vinfo = next(v for v in manifest["versions"] if v["id"] == MC_VERSION)
+        vjson = requests.get(vinfo["url"], timeout=60).json()
+        server_jar = server_dir / "server.jar"
+        download(vjson["downloads"]["server"]["url"], server_jar)
+
+        (server_dir / "eula.txt").write_text("eula=true\n")
+        (server_dir / "server.properties").write_text(
+            "online-mode=false\n"
+            "view-distance=4\n"
+            "simulation-distance=4\n"
+            "spawn-protection=0\n"
+            "gamemode=creative\n"
+            "difficulty=peaceful\n"
+            "max-players=1\n"
+            "motd=BBS CI\n"
+        )
+        server_log_f = open(server_log_path, "w")
+        server_proc = subprocess.Popen(
+            [java, "-Xmx1G", "-jar", "server.jar", "nogui"],
+            cwd=str(server_dir),
+            stdin=subprocess.PIPE,
+            stdout=server_log_f,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+        wait_for(
+            f"server world ready ('Done (' in {server_log_path})",
+            SERVER_READY_TIMEOUT,
+            lambda: file_contains(server_log_path, "Done ("),
+            abort=lambda: (
+                f"server exited early with code {server_proc.poll()}"
+                if server_proc.poll() is not None
+                else None
+            ),
+        )
+
+        # --- 4. Xvfb + software GL ---
+        log("== starting Xvfb ==")
+        xvfb_proc = subprocess.Popen(
+            ["Xvfb", DISPLAY_NUM, "-screen", "0", SCREEN, "-nolisten", "tcp"]
+        )
+        time.sleep(1.5)
+        env = dict(os.environ, DISPLAY=DISPLAY_NUM, LIBGL_ALWAYS_SOFTWARE="1")
+
+        glxinfo = shutil.which("glxinfo")
+        if glxinfo:
+            g = subprocess.run([glxinfo, "-B"], env=env, capture_output=True, text=True)
+            (out / "glx.txt").write_text(g.stdout + g.stderr)
+            log("glxinfo written")
+
+        if shutil.which("pulseaudio"):
+            subprocess.Popen(
+                [
+                    "pulseaudio",
+                    "--start",
+                    "--exit-idle-time=-1",
+                    "--log-level=error",
+                ],
+                env=env,
+            )
+            time.sleep(1)
+
+        # --- 5. launch client (auto-joins the local server) ---
+        log("== launching client ==")
+        logs_dir = md / "logs"
+        if logs_dir.exists():
+            shutil.rmtree(logs_dir)
+
+        options = {
+            "username": "BBSPlayer",
+            "uuid": str(uuid.uuid4()),
+            "token": "",
+            "executablePath": java,
+            "gameDirectory": str(md),
+            "jvmArguments": ["-Xmx2G"],
+            "customResolution": True,
+            "resolutionWidth": "1280",
+            "resolutionHeight": "720",
+            "server": "127.0.0.1",
+            "port": str(SERVER_PORT),
+            "enableLoggingConfig": True,
+            "launcherName": "bbs-ci",
+            "launcherVersion": "1.0",
+        }
+        cmd = mll_command.get_minecraft_command(FABRIC_VERSION_ID, str(md), options)
+        log("launch: " + " ".join(cmd[:8]) + " ...")
+        client_stdout = open(out / "client-stdout.log", "w")
+        client_proc = subprocess.Popen(
+            cmd,
+            cwd=str(md),
+            env=env,
+            stdout=client_stdout,
+            stderr=subprocess.STDOUT,
+        )
+
+        latest_log = md / "logs" / "latest.log"
+        stdout_log = out / "client-stdout.log"
+
+        def client_dead():
+            if client_proc.poll() is not None:
+                tail = read_if_exists(stdout_log)[-4000:]
+                return (
+                    f"client exited early with code {client_proc.poll()}; "
+                    f"stdout tail:\n{tail}"
+                )
+            return None
+
+        # --- 6. wait for window ---
+        wid = wait_for(
+            "Minecraft window",
+            WINDOW_TIMEOUT,
+            lambda: find_window(env),
+            abort=client_dead,
+        )
+        focus_window(env, wid)
+        time.sleep(1)
+        shot(env, out, "00-window")
+
+        # --- 7. BBS backend gate marker (best effort) + boot shot ---
+        gate_probe = lambda: (  # noqa: E731
+            file_contains(latest_log, "BBS 2: graphics backend is")
+            or file_contains(stdout_log, "BBS 2: graphics backend is")
+        )
+        try:
+            wait_for("BBS backend gate log", GATE_TIMEOUT, gate_probe, abort=client_dead)
+        except TimeoutError as e:
+            log(f"WARN: gate marker not seen ({e}) - continuing")
+        shot(env, out, "01-boot")
+
+        # --- 8. wait for world join, settle, capture world ---
+        wait_for(
+            "server reports player login",
+            LOGIN_TIMEOUT,
+            lambda: file_contains(server_log_path, "logged in with entity"),
+            abort=client_dead,
+        )
+        log("settling 45s for terrain render on llvmpipe...")
+        time.sleep(45)
+        wid = find_window(env) or wid
+        focus_window(env, wid)
+        time.sleep(0.5)
+        shot(env, out, "02-world")
+        press(env, "F2")
+        time.sleep(3)
+        log("settling 30s more...")
+        time.sleep(30)
+        focus_window(env, wid)
+        shot(env, out, "02b-world-later")
+
+        world_ok = (out / "02-world.png").exists() and client_proc.poll() is None
+
+        # --- 9. BBS dashboard: key '0', fallback apostrophe, then Escape ---
+        focus_window(env, wid)
+        time.sleep(0.5)
+        press(env, "0")
+        time.sleep(12)
+        shot(env, out, "03-dashboard-0")
+
+        focus_window(env, wid)
+        press(env, "apostrophe")
+        time.sleep(8)
+        shot(env, out, "03b-dashboard-apostrophe")
+
+        focus_window(env, wid)
+        press(env, "Escape")
+        time.sleep(3)
+        shot(env, out, "04-after-escape")
+
+        # --- 10. collect artifacts ---
+        f2_dir = md / "screenshots"
+        if f2_dir.is_dir():
+            for p in sorted(f2_dir.glob("*.png")):
+                shutil.copyfile(p, out / f"f2-{p.name}")
+        if latest_log.exists():
+            shutil.copyfile(latest_log, out / "client-latest.log")
+        if server_log_path.exists():
+            shutil.copyfile(server_log_path, out / "server.log")
+        crash_dir = md / "crash-reports"
+        if crash_dir.is_dir():
+            for p in sorted(crash_dir.glob("*.txt")):
+                shutil.copyfile(p, out / p.name)
+
+        exit_code = 0 if world_ok else 1
+        log(
+            f"RESULT: {'SUCCESS' if exit_code == 0 else 'FAILURE'} "
+            f"(world shot {'ok' if world_ok else 'missing/failed'}, "
+            f"client alive={client_proc.poll() is None})"
+        )
+
+    except Exception as e:  # noqa: BLE001
+        log(f"ERROR: {e}")
+        exit_code = 1
+
+    finally:
+        stop_process(client_proc, "client", timeout=20)
+        if server_proc is not None and server_proc.poll() is None:
+            try:
+                server_proc.stdin.write("stop\n")
+                server_proc.stdin.flush()
+                server_proc.wait(timeout=30)
+            except Exception:  # noqa: BLE001
+                stop_process(server_proc, "server", timeout=10)
+        if server_log_f:
+            server_log_f.close()
+        stop_process(xvfb_proc, "xvfb", timeout=5)
+
+        # best-effort log collection even on failure
+        try:
+            latest_log = md / "logs" / "latest.log"
+            if latest_log.exists():
+                shutil.copyfile(latest_log, out / "client-latest.log")
+            if server_log_path.exists():
+                shutil.copyfile(server_log_path, out / "server.log")
+        except OSError:
+            pass
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
