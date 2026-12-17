@@ -124,10 +124,35 @@ def xdo(env, *args):
     )
 
 
-def find_window(env):
-    proc = xdo(env, "search", "--name", "Minecraft")
-    ids = proc.stdout.split()
-    return ids[0] if ids else None
+def find_window(env: dict, client_pid: int, out: Path) -> str | None:
+    strategies = [
+        ("pid", ["search", "--pid", str(client_pid)]),
+        ("class", ["search", "--class", "(?i)minecraft"]),
+        ("name", ["search", "--name", "(?i)minecraft"]),
+    ]
+    for label, args in strategies:
+        proc = xdo(env, *args)
+        ids = proc.stdout.split()
+        if ids:
+            log(f"window found via {label}: {ids[0]}")
+            return ids[0]
+    if not getattr(find_window, "_dumped", False):
+        find_window._dumped = True
+        allp = xdo(env, "search", "--name", ".*")
+        ids = allp.stdout.split()
+        desc = []
+        for wid in ids[:20]:
+            nm = xdo(env, "getwindowname", wid).stdout.strip()
+            cls = xdo(env, "getwindowclassname", wid).stdout.strip()
+            desc.append(f"{wid} name={nm!r} class={cls!r}")
+        log(f"all X windows ({len(ids)}): {desc}")
+        xi = shutil.which("xwininfo")
+        if xi:
+            t = subprocess.run(
+                [xi, "-root", "-tree"], env=env, capture_output=True, text=True
+            )
+            (out / "windows.txt").write_text(t.stdout + "\n" + t.stderr)
+    return None
 
 
 def focus_window(env, wid) -> None:
@@ -312,12 +337,22 @@ def main() -> int:
         if logs_dir.exists():
             shutil.rmtree(logs_dir)
 
-        # MC 26.3 defaults to exclusive fullscreen on Linux, which breaks window
-        # creation under Xvfb; seed a windowed config with a small render distance
-        # so terrain loads fast on llvmpipe/lavapipe.
+        # The first-run onboarding welcome screen blocks --quickPlayMultiplayer;
+        # the remaining keys keep the client quiet and windowed under Xvfb with a
+        # small render distance so terrain loads fast on lavapipe.
         options_txt = md / "options.txt"
         if not options_txt.exists():
-            options_txt.write_text("fullscreen:false\nrenderDistance:4\n")
+            forced = [
+                "onboardAccessibility:false",
+                "soundCategory_master:0.0",
+                "pauseOnLostFocus:false",
+                "skipMultiplayerWarning:true",
+                "joinedFirstServer:true",
+                "fullscreen:false",
+                "tutorialStep:none",
+                "renderDistance:4",
+            ]
+            options_txt.write_text("\n".join(forced) + "\n")
             log(f"seeded {options_txt}")
 
         options = {
@@ -330,14 +365,17 @@ def main() -> int:
             "customResolution": True,
             "resolutionWidth": "1280",
             "resolutionHeight": "720",
-            "server": "127.0.0.1",
-            "port": str(SERVER_PORT),
+            # MC 26.3 removed --server/--port; quick play joins on startup.
+            # quickPlayPath must be set as well, otherwise mll's client.json
+            # feature gate (has_quick_plays_support) strips quick play args.
+            "quickPlayPath": "quickPlay/log.json",
+            "quickPlayMultiplayer": f"127.0.0.1:{SERVER_PORT}",
             "enableLoggingConfig": True,
             "launcherName": "bbs-ci",
             "launcherVersion": "1.0",
         }
         cmd = mll_command.get_minecraft_command(FABRIC_VERSION_ID, str(md), options)
-        log("launch: " + " ".join(cmd[:8]) + " ...")
+        log("launch: " + " ".join(cmd))
         client_stdout = open(out / "client-stdout.log", "w")
         client_proc = subprocess.Popen(
             cmd,
@@ -363,7 +401,7 @@ def main() -> int:
         wid = wait_for(
             "Minecraft window",
             WINDOW_TIMEOUT,
-            lambda: find_window(env),
+            lambda: find_window(env, client_proc.pid, out),
             abort=client_dead,
         )
         focus_window(env, wid)
@@ -390,7 +428,7 @@ def main() -> int:
         )
         log("settling 45s for terrain render on llvmpipe...")
         time.sleep(45)
-        wid = find_window(env) or wid
+        wid = find_window(env, client_proc.pid, out) or wid
         focus_window(env, wid)
         time.sleep(0.5)
         shot(env, out, "02-world")
