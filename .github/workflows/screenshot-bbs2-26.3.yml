@@ -2,6 +2,12 @@ name: Screenshot BBS 2 (MC 26.3)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - arena/21bee320-repo
+    paths:
+      - "scripts/ci_screenshot.py"
+      - ".github/workflows/screenshot-bbs2-26.3.yml"
 
 permissions:
   contents: write
