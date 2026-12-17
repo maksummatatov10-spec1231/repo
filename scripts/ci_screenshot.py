@@ -268,6 +268,8 @@ def main() -> int:
         (server_dir / "eula.txt").write_text("eula=true\n")
         (server_dir / "server.properties").write_text(
             "online-mode=false\n"
+            "white-list=false\n"
+            "enforce-secure-profile=false\n"
             "view-distance=4\n"
             "simulation-distance=4\n"
             "spawn-protection=0\n"
