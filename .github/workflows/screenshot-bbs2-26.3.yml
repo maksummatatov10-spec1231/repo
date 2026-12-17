@@ -71,16 +71,16 @@ jobs:
       - name: Commit screenshots to branch
         if: always()
         run: |
-          if [ ! -d screenshots-out ] || ! ls screenshots-out/*.png >/dev/null 2>&1; then
-            echo "No screenshots to commit"
+          if [ ! -d screenshots-out ] || ! ls screenshots-out/* >/dev/null 2>&1; then
+            echo "No outputs to commit"
             exit 0
           fi
           dest="screenshots/run-${{ github.run_number }}"
           mkdir -p "$dest"
-          cp -f screenshots-out/*.png "$dest/"
+          cp -f screenshots-out/* "$dest/"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add screenshots
+          git add -f screenshots
           if git diff --cached --quiet; then
             echo "No changes to commit"
             exit 0

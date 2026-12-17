@@ -52,8 +52,17 @@ SERVER_READY_TIMEOUT = 300
 PROGRESS_EVERY = 15
 
 
+DEBUG_LOG: Path | None = None
+
+
 def log(msg: str) -> None:
     print(msg, flush=True)
+    if DEBUG_LOG is not None:
+        try:
+            with open(DEBUG_LOG, "a") as f:
+                f.write(msg + "\n")
+        except OSError:
+            pass
 
 
 def download(url: str, dest: Path, retries: int = 3) -> None:
@@ -171,6 +180,12 @@ def main() -> int:
     bbs_jar = Path(args.bbs_jar).resolve()
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
+
+    global DEBUG_LOG
+    DEBUG_LOG = out / "debug.log"
+    log(f"== ci_screenshot start {time.strftime('%Y-%m-%d %H:%M:%S')} ==")
+    log(f"args: md={md} server={server_dir} jar={bbs_jar} out={out}")
+    log(f"python={sys.version.split()[0]} java={shutil.which('java')}")
 
     java = shutil.which("java")
     if not java:
@@ -411,7 +426,10 @@ def main() -> int:
         )
 
     except Exception as e:  # noqa: BLE001
+        import traceback
+
         log(f"ERROR: {e}")
+        log(traceback.format_exc())
         exit_code = 1
 
     finally:
