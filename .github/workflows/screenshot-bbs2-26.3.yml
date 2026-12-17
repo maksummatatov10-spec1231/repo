@@ -51,7 +51,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install minecraft-launcher-lib
-        run: python3 -m pip install --disable-pip-version-check minecraft-launcher-lib
+        run: python3 -m pip install --disable-pip-version-check minecraft-launcher-lib pillow
 
       - name: Run Minecraft and capture screenshots
         run: |

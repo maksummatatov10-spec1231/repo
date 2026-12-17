@@ -53,6 +53,32 @@ PROGRESS_EVERY = 15
 
 
 DEBUG_LOG: Path | None = None
+CHECKS: list = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    CHECKS.append((name, bool(ok)))
+    log(f"CHECK [{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""))
+
+
+def md5_file(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def mean_luma(path: Path) -> float:
+    """Mean luminance of a downscaled copy; world shots are ~148, the
+    dashboard overlay ~11-33, so 80 cleanly separates the two states."""
+    from PIL import Image
+
+    im = Image.open(path).convert("L").resize((64, 36))
+    data = im.tobytes()
+    return sum(data) / len(data)
 
 
 def log(msg: str) -> None:
@@ -208,6 +234,7 @@ def main() -> int:
 
     global DEBUG_LOG
     DEBUG_LOG = out / "debug.log"
+    CHECKS.clear()
     log(f"== ci_screenshot start {time.strftime('%Y-%m-%d %H:%M:%S')} ==")
     log(f"args: md={md} server={server_dir} jar={bbs_jar} out={out}")
     log(f"python={sys.version.split()[0]} java={shutil.which('java')}")
@@ -415,11 +442,13 @@ def main() -> int:
             file_contains(latest_log, "BBS 2: graphics backend is")
             or file_contains(stdout_log, "BBS 2: graphics backend is")
         )
+        gate_seen = True
         try:
             wait_for("BBS backend gate log", GATE_TIMEOUT, gate_probe, abort=client_dead)
         except TimeoutError as e:
+            gate_seen = False
             log(f"WARN: gate marker not seen ({e}) - continuing")
-        shot(env, out, "01-boot")
+        check("gate marker: graphics backend logged", gate_seen)
 
         # --- 8. wait for world join, settle, capture world ---
         wait_for(
@@ -428,37 +457,66 @@ def main() -> int:
             lambda: file_contains(server_log_path, "logged in with entity"),
             abort=client_dead,
         )
+        shot(env, out, "01-boot")
+        check(
+            "boot shot captured (loading screen)",
+            (out / "01-boot.png").exists() and (out / "01-boot.png").stat().st_size > 5000,
+        )
         log("settling 45s for terrain render on llvmpipe...")
         time.sleep(45)
         wid = find_window(env, client_proc.pid, out) or wid
         focus_window(env, wid)
         time.sleep(0.5)
         shot(env, out, "02-world")
+        luma02 = mean_luma(out / "02-world.png")
+        check("world shot rendered (bright frame)", luma02 > 80, f"luma={luma02:.1f}")
+        check("client alive after world shot", client_proc.poll() is None)
         press(env, "F2")
         time.sleep(3)
         log("settling 30s more...")
         time.sleep(30)
         focus_window(env, wid)
         shot(env, out, "02b-world-later")
+        check(
+            "world is live (frame changed over 30s)",
+            md5_file(out / "02-world.png") != md5_file(out / "02b-world-later.png"),
+        )
 
-        world_ok = (out / "02-world.png").exists() and client_proc.poll() is None
-
-        # --- 9. BBS dashboard: key '0', fallback apostrophe, then Escape ---
+        # --- 9. BBS dashboard: key '0', panel cycle with Tab, close with Escape ---
         focus_window(env, wid)
         time.sleep(0.5)
         press(env, "0")
         time.sleep(12)
         shot(env, out, "03-dashboard-0")
+        luma03 = mean_luma(out / "03-dashboard-0.png")
+        check("dashboard opened (dark overlay state)", luma03 < 80, f"luma={luma03:.1f}")
 
         focus_window(env, wid)
-        press(env, "apostrophe")
-        time.sleep(8)
-        shot(env, out, "03b-dashboard-apostrophe")
+        press(env, "Tab")
+        time.sleep(6)
+        shot(env, out, "03b-dashboard-tab")
+        luma03b = mean_luma(out / "03b-dashboard-tab.png")
+        check(
+            "dashboard panel cycled on Tab",
+            md5_file(out / "03b-dashboard-tab.png")
+            != md5_file(out / "03-dashboard-0.png"),
+            f"luma={luma03b:.1f}",
+        )
 
+        # The first Escape can be swallowed by a focused overlay/intro element,
+        # so retry until the world is visible again (luma back above 80).
         focus_window(env, wid)
-        press(env, "Escape")
-        time.sleep(3)
-        shot(env, out, "04-after-escape")
+        luma04 = 0.0
+        for attempt in range(1, 4):
+            press(env, "Escape")
+            time.sleep(3)
+            shot(env, out, "04-after-escape")
+            luma04 = mean_luma(out / "04-after-escape.png")
+            log(f"close attempt {attempt}: luma={luma04:.1f}")
+            if luma04 > 80:
+                break
+            focus_window(env, wid)
+        check("dashboard closed back to world (Escape)", luma04 > 80, f"luma={luma04:.1f}")
 
         # --- 10. collect artifacts ---
         f2_dir = md / "screenshots"
@@ -474,12 +532,20 @@ def main() -> int:
             for p in sorted(crash_dir.glob("*.txt")):
                 shutil.copyfile(p, out / p.name)
 
-        exit_code = 0 if world_ok else 1
-        log(
-            f"RESULT: {'SUCCESS' if exit_code == 0 else 'FAILURE'} "
-            f"(world shot {'ok' if world_ok else 'missing/failed'}, "
-            f"client alive={client_proc.poll() is None})"
-        )
+        f2_files = sorted(out.glob("f2-*.png"))
+        f2_ok = bool(f2_files) and f2_files[-1].stat().st_size > 5000
+        if f2_ok:
+            f2_ok = mean_luma(f2_files[-1]) > 80
+        check("BBS F2 screenshot captured via TextureReadback", f2_ok)
+        check("client alive at end", client_proc.poll() is None)
+
+        failed = [name for name, ok in CHECKS if not ok]
+        if failed:
+            exit_code = 1
+            log(f"RESULT: FAILURE - {len(failed)}/{len(CHECKS)} checks failed: {failed}")
+        else:
+            exit_code = 0
+            log(f"RESULT: SUCCESS - all {len(CHECKS)} checks passed")
 
     except Exception as e:  # noqa: BLE001
         import traceback
